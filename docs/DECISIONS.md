@@ -18,3 +18,16 @@ is more specific, this file wins.
 | Streamable HTTP on loopback | Deferred to M4. M0–M2 serve MCP over the unix socket only. | Only remote clients need it. |
 | CI | Ubuntu runners, fixtures only. | macOS minutes cost 10× on a private org repo; the readers are plain SQLite. |
 | Local client identity | Socket is 0600, but every process running as the user can open it, so `--client` is a label, not authentication. | Correction to the spec's "protected per-client credentials" for local shims (§4.1, §6). Matters from M3 on. |
+
+## M3: sending (decided 2026-11-06)
+
+| Topic | Decision | Why |
+|---|---|---|
+| Approval surface | Under `confirm`, approval comes from MCP elicitation where the client declares it, otherwise the local notification + loopback approval page (§6 step 4). | Sri's choice: best UX in Claude Code, no extra helper. |
+| Known gap: self-approval | Neither path is hardened against a local agent answering it: any process running as the user can reach the loopback page (CSRF token included, since it can fetch the page), and elicitation is not verified to be human-only. Sri declined a Touch ID/password guard. M3 records this in `docs/SPIKES.md` and in `channel_status`; it does **not** meet the spec's "verify the response cannot be supplied by the model" (§6 step 4) or the AI House "human approves the exact message" rule by construction. | Recorded so the gap is visible, not silently assumed closed. Revisit before M4 or any second user. |
+| New conversations | `send_message` may start new 1:1 conversations on every channel: LinkedIn 1:1 by profile slug, iMessage 1:1 to handles in Contacts (spec guard kept), WhatsApp prefill 1:1 by phone. No new groups; existing groups by thread id (LinkedIn) or after the iMessage group spike. | Sri's choice: useful for outreach. More LinkedIn account risk than replies only. |
+| LinkedIn sending | On for Sri's account, with spec caps: 30/day, 2/minute, ≥30 s apart, shared across clients; stop on auth challenge or restriction signal. | Each send is still individually approved. |
+| Drafts | `draft_message`, `send_draft`, `list_drafts`, `update_draft`, `discard_draft` built in M3 as thin wrappers over the one `send_message` path. | Spec M3 scope; cheap once the outbox exists. |
+| Approval window and caps | Approval expires after 10 minutes; iMessage 30/day. | Spec defaults. |
+| Outbox body retention | Message bodies in `outbox.db` are purged 30 days after an operation reaches a terminal state; hashes, statuses and idempotency keys (hashed) are kept. | Spec §7 asks for a retention policy; enough for status lookups and disputes. |
+| Live acceptance tests | One colleague Sri named in-session receives the live iMessage, WhatsApp-prefill and LinkedIn tests. Each exact text is approved by Sri before it is sent. The name is not recorded in the repo. | Separate, exact approval per §6 and AI House §4. |
