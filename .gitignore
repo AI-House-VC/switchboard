@@ -8,3 +8,4 @@ vendor/
 .env.*
 !.env*.op
 .DS_Store
+*.bun-build
