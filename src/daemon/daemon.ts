@@ -38,9 +38,11 @@ interface SourceState {
 
 function describeError(e: unknown, what: string): string {
   const msg = e instanceof Error ? e.message : String(e);
+  // Error text from SQLite/fs carries paths and codes, never message content.
+  const raw = msg.slice(0, 200);
   if (/EPERM|EACCES|authorization denied|unable to open/i.test(msg))
-    return `Can't read ${what}: grant Full Disk Access to the switchboard binary (run \`switchboard doctor\`).`;
-  return msg.slice(0, 300);
+    return `Can't read ${what} (${raw}): check Full Disk Access for the switchboard binary, then restart the daemon (\`switchboard doctor\`).`;
+  return raw;
 }
 
 export class Daemon implements Service {
@@ -218,7 +220,17 @@ export class Daemon implements Service {
     for (const s of ["imessage", "whatsapp", "linkedin"] as Source[]) this.ingest(s);
     this.timers.push(setInterval(() => this.ingest("imessage"), 30_000));
     this.timers.push(setInterval(() => this.ingest("whatsapp"), 30_000));
-    this.timers.push(setInterval(() => this.ingest("contacts"), 60 * 60_000));
+    // Hourly once healthy; every 30s while failing, so a fresh permission grant is picked up quickly.
+    let lastContacts = Date.now();
+    this.timers.push(
+      setInterval(() => {
+        const failing = Boolean(this.state.get("contacts")?.problem);
+        if (failing || Date.now() - lastContacts >= 60 * 60_000) {
+          lastContacts = Date.now();
+          this.ingest("contacts");
+        }
+      }, 30_000),
+    );
     // Fallback in case FSEvents misses a write.
     this.timers.push(setInterval(() => this.ingest("linkedin"), 60_000));
     this.startLinkedInWatch();

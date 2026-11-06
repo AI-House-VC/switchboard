@@ -24,17 +24,33 @@ beforeAll(() => {
 });
 
 describe("needs_reply", () => {
-  test("1:1 threads first, longest waiting first; answered threads excluded; groups flagged", () => {
-    const r = needsReply(db, { now: NOW, since: NOW - 14 * D });
+  test("buckets: 1:1, then groups, then unknown phone senders; automated senders dropped", () => {
+    const res = needsReply(db, { now: NOW, since: NOW - 14 * D });
+    const r = res.threads;
     const ids = r.map((t) => t.thread_id);
     expect(ids).toEqual([
       "wa:15550101@s.whatsapp.net", // 49h (voice note was the last inbound)
       "li:2-ada", // 48h
-      "li:2-cy", // 20h
+      "li:2-cy", // 20h: LinkedIn strangers stay in the main list
       "im:iMessage;-;+15550100", // 5h
       "im:iMessage;+;chat-group-1", // group, 28h
       "li:2-grp", // group, 8h
+      "im:iMessage;-;+15550150", // unknown sender, never replied
     ]);
+    expect(r.map((t) => t.bucket)).toEqual([
+      "one_to_one",
+      "one_to_one",
+      "one_to_one",
+      "one_to_one",
+      "group",
+      "group",
+      "unknown_sender",
+    ]);
+    expect(res.counts).toEqual({ one_to_one: 4, groups: 2, unknown_senders: 1, automated_excluded: 2 });
+    expect(res.truncated).toBe(false);
+    expect(r.find((t) => t.thread_id === "im:iMessage;-;+15550100")?.sender_kind).toBe("contact");
+    expect(r.find((t) => t.thread_id === "li:2-cy")?.sender_kind).toBe("unknown");
+    expect(r.find((t) => t.thread_id === "li:2-ada")?.sender_kind).toBe("contact");
     expect(ids).not.toContain("im:iMessage;-;+15550103");
     expect(ids).not.toContain("wa:120363000000000002@g.us"); // I replied last
     const grp = r.find((t) => t.thread_id === "im:iMessage;+;chat-group-1");
@@ -48,13 +64,21 @@ describe("needs_reply", () => {
 
   test("min_age_hours and channel filters", () => {
     const r = needsReply(db, { now: NOW, min_age_hours: 24, channels: ["imessage", "whatsapp"] });
-    expect(r.map((t) => t.thread_id)).toEqual(["wa:15550101@s.whatsapp.net", "im:iMessage;+;chat-group-1"]);
+    expect(r.threads.map((t) => t.thread_id)).toEqual(["wa:15550101@s.whatsapp.net", "im:iMessage;+;chat-group-1"]);
+  });
+
+  test("the limit applies per bucket, so groups are never crowded out by 1:1 threads", () => {
+    const r = needsReply(db, { now: NOW, since: NOW - 14 * D, limit: 1 });
+    expect(r.threads.map((t) => t.bucket)).toEqual(["one_to_one", "group", "unknown_sender"]);
+    expect(r.truncated).toBe(true);
+    expect(r.counts.one_to_one).toBe(4);
   });
 });
 
 describe("threads and messages", () => {
   test("list_threads newest first, unread filter", () => {
-    expect(listThreads(db, { limit: 2 }).map((t) => t.thread_id)).toEqual(["im:iMessage;-;+15550100", "li:2-grp"]);
+    expect(listThreads(db, { limit: 2 }).map((t) => t.thread_id)).toEqual(["im:SMS;-;ACMEBANK", "im:SMS;-;12345"]);
+    expect(listThreads(db, { channel: "linkedin", limit: 1 }).map((t) => t.thread_id)).toEqual(["li:2-grp"]);
     expect(listThreads(db, { unread_only: true }).map((t) => t.thread_id)).toEqual(["li:2-cy"]);
   });
 

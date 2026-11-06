@@ -34,6 +34,9 @@ export function buildWorld(): World {
       { guid: "iMessage;+;chat-group-1", name: "Board prep", members: ["+15550100", "+15550102", "dee@example.com"] },
       { guid: "iMessage;-;+15550103", members: ["+15550103"] },
       { guid: "iMessage;-;+15550104", members: ["(555) 555-0104"] },
+      { guid: "SMS;-;12345", members: ["12345"] },
+      { guid: "SMS;-;ACMEBANK", members: ["ACMEBANK"] },
+      { guid: "iMessage;-;+15550150", members: ["+15550150"] },
     ],
     [
       // Ada 1:1: I wrote, she replied last → needs reply (waiting ~5h)
@@ -61,6 +64,11 @@ export function buildWorld(): World {
       { chat: "iMessage;-;+15550104", from: "(555) 555-0104", text: "ancient history", at: NOW - 400 * D },
       // System row skipped
       { chat: "iMessage;-;+15550103", from: "+15550103", system: true, text: "system notice", at: NOW - 2 * D },
+      // Automated senders (short code, alphanumeric): excluded from needs_reply
+      { chat: "SMS;-;12345", from: "12345", text: "Your code is 000000", at: NOW - 3 * H },
+      { chat: "SMS;-;ACMEBANK", from: "ACMEBANK", text: "Statement ready", at: NOW - 2 * H },
+      // Unknown sender, not in Contacts, never replied to → last bucket
+      { chat: "iMessage;-;+15550150", from: "+15550150", text: "Hi, intro from a mutual friend", at: NOW - 7 * H },
     ],
   );
 

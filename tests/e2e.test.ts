@@ -83,7 +83,7 @@ describe("daemon + shim", () => {
     };
     expect(s.client).toBe("claude-code");
     const by = Object.fromEntries(s.channels.map((c) => [c.channel, c]));
-    expect(by.imessage?.last_ingest?.messages).toBe(7);
+    expect(by.imessage?.last_ingest?.messages).toBe(10);
     expect(by.whatsapp?.last_ingest?.skipped_large_groups).toBe(1);
     expect(by.linkedin?.connected).toBe(true);
     expect(by.linkedin?.listener_running).toBe(true);
@@ -94,7 +94,7 @@ describe("daemon + shim", () => {
     const nr = parse(await client.callTool({ name: "needs_reply", arguments: { since: "30d" } })) as {
       threads: Array<{ thread_id: string }>;
     };
-    expect(nr.threads.length).toBe(6);
+    expect(nr.threads.length).toBe(7);
     const rt = parse(await client.callTool({ name: "read_thread", arguments: { thread_id: "li:2-cy" } })) as {
       messages: Array<{ body: { untrusted_text: string } }>;
     };

@@ -41,8 +41,8 @@ describe("iMessage", () => {
     const w = buildWorld();
     const db = openIndex(join(w.root, "i.db"));
     const r = ingestIMessage(db, w.chatDb, opts);
-    // 2 Ada (tapback skipped) + 3 group + 2 answered; old + system skipped
-    expect(r.messages).toBe(7);
+    // 2 Ada (tapback skipped) + 3 group + 2 answered + 2 automated + 1 unknown; old + system skipped
+    expect(r.messages).toBe(10);
     const ada = db
       .query("select body from messages where thread_id = 'im:iMessage;-;+15550100' order by ts")
       .all() as Array<{ body: string }>;

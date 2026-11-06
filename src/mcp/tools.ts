@@ -208,8 +208,10 @@ export function buildServer(svc: Service, client: { label: string }): McpServer 
     "needs_reply",
     {
       description:
-        "Threads whose last message is inbound and unanswered, with how long they've waited. 1:1 threads first, " +
-        "then small groups (is_group=true, with inbound_since_my_last so you can judge whether you were addressed). " +
+        "Threads whose last message is inbound and unanswered, with how long they've waited, in buckets: " +
+        "one_to_one first, then group (with inbound_since_my_last so you can judge whether you were addressed), then " +
+        "unknown_sender (texts from numbers not in Contacts you've never replied to: mostly automated, but check for " +
+        "new people). Short-code/alphanumeric senders are excluded. 'limit' applies per bucket; 'counts' gives totals. " +
         `Default window: last 14 days. ${UNTRUSTED_NOTE}`,
       inputSchema: {
         since: z.string().optional().describe(sinceDesc),
@@ -219,9 +221,9 @@ export function buildServer(svc: Service, client: { label: string }): McpServer 
       },
       annotations: ro,
     },
-    wrap("needs_reply", (a: { since?: string; channels?: Channel[]; min_age_hours?: number; limit?: number }) => ({
-      threads: needsReply(svc.index, { ...a, since: parseSince(a.since) }),
-    })),
+    wrap("needs_reply", (a: { since?: string; channels?: Channel[]; min_age_hours?: number; limit?: number }) =>
+      needsReply(svc.index, { ...a, since: parseSince(a.since) }),
+    ),
   );
 
   server.registerTool(

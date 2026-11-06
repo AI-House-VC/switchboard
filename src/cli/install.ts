@@ -3,9 +3,9 @@
  * load the LaunchAgent, point the user at the Full Disk Access pane, register Claude Code, and print
  * first-ingest counts (never message text). Installing authorizes no outbound message.
  */
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { findAllman } from "../adapters/linkedin/allman.ts";
 import { accountDir } from "../adapters/linkedin/store.ts";
 import { DEFAULT_CONFIG, paths } from "../config.ts";
@@ -48,17 +48,29 @@ export async function runInstall(opts: {
 
   // 1. Binaries
   const bin = join(p.installDir, "switchboard");
-  if (opts.from !== bin) copyFileSync(opts.from, bin);
-  chmodSync(bin, 0o755);
-  const sig = Bun.spawnSync(["codesign", "-dv", bin], { stderr: "pipe" }).stderr.toString();
+  // Copy to a temp file and rename: overwriting a signed binary in place keeps the old inode, whose
+  // cached code signature no longer matches, so macOS denies Full Disk Access to the relaunched daemon.
+  if (opts.from !== bin) {
+    copyFileSync(opts.from, `${bin}.new`);
+    chmodSync(`${bin}.new`, 0o755);
+    renameSync(`${bin}.new`, bin);
+  }
+  const sig = Bun.spawnSync(["codesign", "-dvv", bin], { stderr: "pipe" }).stderr.toString();
   const authority = /Authority=(.*)/.exec(sig)?.[1];
   console.log(
     `• switchboard → ${bin} (${authority ? `signed by ${authority}` : "ad-hoc signed: FDA will reset on every rebuild"})`,
   );
-  const allman = findAllman(p);
+  // A compiled binary can't see the repo's vendor/ via import.meta, so also look beside the source
+  // binary (dist/switchboard → vendor/allman) and in the current directory.
+  const allman =
+    findAllman(p) ??
+    [join(dirname(opts.from), "../vendor/allman"), join(process.cwd(), "vendor/allman")].find((c) => existsSync(c)) ??
+    null;
   if (allman && allman !== join(p.installDir, "allman")) {
-    copyFileSync(allman, join(p.installDir, "allman"));
-    chmodSync(join(p.installDir, "allman"), 0o755);
+    const dest = join(p.installDir, "allman");
+    copyFileSync(allman, `${dest}.new`);
+    chmodSync(`${dest}.new`, 0o755);
+    renameSync(`${dest}.new`, dest);
   }
   console.log(
     allman
@@ -77,6 +89,8 @@ export async function runInstall(opts: {
   mkdirSync(join(homedir(), "Library/LaunchAgents"), { recursive: true });
   writeFileSync(plistFile, plist(bin, p.daemonLog));
   sh(["launchctl", "bootout", `gui/${uid}/${LABEL}`], true);
+  // bootout returns before the old job is gone; bootstrapping too early fails with EIO (5).
+  for (let i = 0; i < 50 && sh(["launchctl", "print", `gui/${uid}/${LABEL}`], true) === 0; i++) await Bun.sleep(100);
   if (sh(["launchctl", "bootstrap", `gui/${uid}`, plistFile]) !== 0) {
     console.error("✗ launchctl bootstrap failed");
     return 1;

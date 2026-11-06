@@ -164,25 +164,50 @@ export function searchMessages(
   return rows.map((m) => ({ ...messageOut(db, m), thread_id: m.thread_id, channel: m.channel }));
 }
 
+export type NeedsReplyBucket = "one_to_one" | "group" | "unknown_sender";
+
 export interface NeedsReplyOut extends ThreadOut {
+  bucket: NeedsReplyBucket;
+  /** contact: on a Contacts card · known: you've replied in this thread before · unknown: neither. Groups: null. */
+  sender_kind: "contact" | "known" | "unknown" | null;
   waiting_hours: number;
   /** Inbound messages since your last outbound message in this thread. */
   inbound_since_my_last: number;
   last_inbound_from: string | null;
 }
 
+export interface NeedsReplyResult {
+  threads: NeedsReplyOut[];
+  /** Totals before the per-bucket limit. */
+  counts: { one_to_one: number; groups: number; unknown_senders: number; automated_excluded: number };
+  truncated: boolean;
+}
+
+/** Short codes (fewer than 8 digits) and alphanumeric sender ids: automated, can't be meaningfully answered. */
+export function isAutomatedHandle(h: string | null | undefined): boolean {
+  if (!h || h.includes("@")) return false;
+  if (!h.startsWith("+")) return true;
+  return h.replace(/\D/g, "").length < 8;
+}
+
+const PHONE_CHANNELS = new Set<Channel>(["imessage", "whatsapp"]);
+
 /**
- * Threads whose last message is inbound and unanswered. 1:1 threads first, then groups
- * (flagged is_group, with the inbound count since your last post, so the agent can judge).
- * Within each, longest-waiting first.
+ * Threads whose last message is inbound and unanswered, in three buckets, each longest-waiting first:
+ *   one_to_one      1:1 threads (all LinkedIn 1:1s; phone 1:1s from contacts or people you've replied to)
+ *   group           groups, with the inbound count since your last post so the agent can judge
+ *   unknown_sender  phone 1:1s from senders not in Contacts whom you've never replied to (mostly
+ *                   automated texts, but a new founder on an unsaved number lands here, so it's kept)
+ * Short-code and alphanumeric senders are dropped. `limit` applies per bucket.
  */
 export function needsReply(
   db: Database,
   o: { since?: number; channels?: Channel[]; min_age_hours?: number; limit?: number; now?: number },
-): NeedsReplyOut[] {
+): NeedsReplyResult {
   const now = o.now ?? Date.now();
   const since = o.since ?? now - 14 * 86400_000;
   const maxInbound = now - (o.min_age_hours ?? 0) * 3600_000;
+  const limit = o.limit ?? 50;
   const rows = db
     .query(
       `select * from threads
@@ -190,10 +215,31 @@ export function needsReply(
          and last_inbound_at > coalesce(last_outbound_at, 0)
          and last_inbound_at >= ?1 and last_inbound_at <= ?2
          and (?3 is null or channel in (select value from json_each(?3)))
-       order by is_group asc, last_inbound_at asc limit ?4`,
+       order by last_inbound_at asc`,
     )
-    .all(since, maxInbound, o.channels ? JSON.stringify(o.channels) : null, o.limit ?? 50) as ThreadDb[];
-  return rows.map((t) => {
+    .all(since, maxInbound, o.channels ? JSON.stringify(o.channels) : null) as ThreadDb[];
+
+  const linked = db.query("select 1 from handles where channel = ? and handle = ? and person_id is not null");
+  const buckets: Record<NeedsReplyBucket, ThreadDb[]> = { one_to_one: [], group: [], unknown_sender: [] };
+  const kinds = new Map<string, NeedsReplyOut["sender_kind"]>();
+  let automated = 0;
+  for (const t of rows) {
+    if (t.is_group) {
+      buckets.group.push(t);
+      kinds.set(t.id, null);
+      continue;
+    }
+    const h = (JSON.parse(t.participants_json) as Array<{ handle: string | null }>)[0]?.handle ?? null;
+    if (PHONE_CHANNELS.has(t.channel) && isAutomatedHandle(h)) {
+      automated++;
+      continue;
+    }
+    const kind = h && linked.get(t.channel, h) ? "contact" : t.last_outbound_at ? "known" : "unknown";
+    kinds.set(t.id, kind);
+    buckets[kind === "unknown" && PHONE_CHANNELS.has(t.channel) ? "unknown_sender" : "one_to_one"].push(t);
+  }
+
+  const out = (t: ThreadDb, bucket: NeedsReplyBucket): NeedsReplyOut => {
     const c = db
       .query("select count(*) as n from messages where thread_id = ? and is_from_me = 0 and ts > ?")
       .get(t.id, t.last_outbound_at ?? 0) as { n: number };
@@ -202,11 +248,24 @@ export function needsReply(
       .get(t.id) as MessageDb | null;
     return {
       ...threadOut(db, t),
+      bucket,
+      sender_kind: kinds.get(t.id) ?? null,
       waiting_hours: Math.round(((now - (t.last_inbound_at ?? now)) / 3600_000) * 10) / 10,
       inbound_since_my_last: c.n,
       last_inbound_from: last ? messageOut(db, last).from : null,
     };
-  });
+  };
+  const order: NeedsReplyBucket[] = ["one_to_one", "group", "unknown_sender"];
+  return {
+    threads: order.flatMap((b) => buckets[b].slice(0, limit).map((t) => out(t, b))),
+    counts: {
+      one_to_one: buckets.one_to_one.length,
+      groups: buckets.group.length,
+      unknown_senders: buckets.unknown_sender.length,
+      automated_excluded: automated,
+    },
+    truncated: order.some((b) => buckets[b].length > limit),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
