@@ -1,0 +1,340 @@
+/**
+ * switchboardd: the one process that holds Full Disk Access and supervises allman. Harnesses reach it
+ * through `switchboard mcp` (a stdio shim) over a 0600 unix socket. Each socket connection starts with
+ * one hello line {"client": "<label>"}; the label must be on the config allowlist (unknown clients
+ * fail closed). The label is an audit/policy name, not proof of identity: every local process running
+ * as this user can open the socket.
+ */
+import type { Database } from "bun:sqlite";
+import { existsSync, type FSWatcher, mkdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ingestContacts } from "../adapters/contacts/reader.ts";
+import { ingestIMessage } from "../adapters/imessage/reader.ts";
+import {
+  type AllmanOpts,
+  findAllman,
+  ListenSupervisor,
+  otherListenerRunning,
+  runAllman,
+} from "../adapters/linkedin/allman.ts";
+import { accountDir, ingestLinkedIn, readAuth } from "../adapters/linkedin/store.ts";
+import { ingestWhatsApp, whatsappFiles } from "../adapters/whatsapp/reader.ts";
+import { AuditLog } from "../audit.ts";
+import { type Config, paths as getPaths, loadConfig, type Paths } from "../config.ts";
+import { type Channel, openIndex } from "../index/db.ts";
+import { buildServer, type ChannelStatus, type Service } from "../mcp/tools.ts";
+
+type Source = Channel | "contacts";
+
+interface SourceState {
+  lastAt: number | null;
+  last: Record<string, number> | null;
+  problem: string | null;
+  running: boolean;
+}
+
+function describeError(e: unknown, what: string): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/EPERM|EACCES|authorization denied|unable to open/i.test(msg))
+    return `Can't read ${what}: grant Full Disk Access to the switchboard binary (run \`switchboard doctor\`).`;
+  return msg.slice(0, 300);
+}
+
+export class Daemon implements Service {
+  index: Database;
+  audit: AuditLog;
+  private state = new Map<Source, SourceState>();
+  private lastManualSync = new Map<Channel, number>();
+  private timers: Array<ReturnType<typeof setInterval>> = [];
+  private watcher: FSWatcher | null = null;
+  private listener: ListenSupervisor | null = null;
+  private allman: AllmanOpts | null = null;
+
+  constructor(
+    readonly p: Paths,
+    readonly config: Config,
+    private log: (m: string) => void = (m) => console.error(`[switchboardd] ${m}`),
+  ) {
+    this.index = openIndex(p.indexDb);
+    this.audit = new AuditLog(p.auditLog);
+    for (const s of ["linkedin", "imessage", "whatsapp", "contacts"] as Source[])
+      this.state.set(s, { lastAt: null, last: null, problem: null, running: false });
+    const bin = findAllman(p);
+    if (bin) this.allman = { bin, store: p.allmanStore, account: config.linkedin.account };
+  }
+
+  private run(source: Source, fn: () => Record<string, number>): Record<string, number> | null {
+    const st = this.state.get(source) as SourceState;
+    if (st.running) return null;
+    st.running = true;
+    try {
+      const r = fn();
+      st.last = r;
+      st.lastAt = Date.now();
+      st.problem = null;
+      return r;
+    } catch (e) {
+      st.problem = describeError(e, source);
+      this.log(`${source} ingest failed: ${st.problem}`);
+      return null;
+    } finally {
+      st.running = false;
+      this.writeStatusFile();
+    }
+  }
+
+  /** status.json (counts and problems only, never content) so `switchboard doctor` can see the daemon's view. */
+  private writeStatusFile(): void {
+    try {
+      writeFileSync(
+        join(this.p.appSupport, "status.json"),
+        JSON.stringify({ pid: process.pid, at: new Date().toISOString(), channels: this.status() }, null, 2),
+        { mode: 0o600 },
+      );
+    } catch {}
+  }
+
+  ingest(source: Source): Record<string, number> | null {
+    const backfillDays = this.config.backfill_days;
+    switch (source) {
+      case "imessage":
+        if (!existsSync(this.p.chatDb)) return this.disabled("imessage", "chat.db not found");
+        return this.run("imessage", () => {
+          const r = ingestIMessage(this.index, this.p.chatDb, { backfillDays });
+          return { messages: r.messages, threads: r.threads };
+        });
+      case "whatsapp":
+        if (!existsSync(whatsappFiles(this.p.whatsappDir).chatStorage))
+          return this.disabled("whatsapp", "WhatsApp desktop not installed or not linked on this Mac");
+        return this.run("whatsapp", () => {
+          const r = ingestWhatsApp(this.index, this.p.whatsappDir, {
+            backfillDays,
+            groupMax: this.config.whatsapp.group_max,
+          });
+          return { messages: r.messages, threads: r.threads, skipped_large_groups: r.skippedLargeGroups };
+        });
+      case "contacts":
+        return this.run("contacts", () => ingestContacts(this.index, this.p.addressBookDir));
+      case "linkedin": {
+        const dir = accountDir(this.p.allmanStore, this.config.linkedin.account);
+        if (!dir)
+          return this.disabled(
+            "linkedin",
+            "No allman account in the store: run `allman login` (see `switchboard doctor`).",
+          );
+        return this.run("linkedin", () => ingestLinkedIn(this.index, dir, { backfillDays }));
+      }
+    }
+  }
+
+  private disabled(source: Source, why: string): null {
+    const st = this.state.get(source) as SourceState;
+    st.problem = why;
+    this.writeStatusFile();
+    return null;
+  }
+
+  status(): ChannelStatus[] {
+    const out: ChannelStatus[] = [];
+    const base = (s: Source): Omit<ChannelStatus, "channel" | "enabled" | "connected" | "auth"> => {
+      const st = this.state.get(s) as SourceState;
+      return {
+        last_ingest_at: st.lastAt ? new Date(st.lastAt).toISOString() : null,
+        last_ingest: st.last,
+        problems: st.problem ? [st.problem] : [],
+      };
+    };
+    const dir = accountDir(this.p.allmanStore, this.config.linkedin.account);
+    let auth = "no account";
+    if (dir) {
+      try {
+        auth = readAuth(dir).status;
+      } catch {
+        auth = "unreadable";
+      }
+    }
+    const li = base("linkedin");
+    if (!this.allman) li.problems.push("Pinned allman binary not found (run scripts/fetch-allman.sh or reinstall).");
+    if (auth === "expired") li.problems.push("LinkedIn session expired: run `allman login`.");
+    out.push({
+      channel: "linkedin",
+      enabled: Boolean(dir),
+      connected: auth === "authenticated",
+      auth,
+      ...li,
+      listener_running: this.listener?.running ?? false,
+    });
+    const im = base("imessage");
+    out.push({
+      channel: "imessage",
+      enabled: existsSync(this.p.chatDb),
+      connected: im.problems.length === 0 && im.last_ingest_at !== null,
+      auth: "local",
+      ...im,
+    });
+    const wa = base("whatsapp");
+    const waOn = existsSync(whatsappFiles(this.p.whatsappDir).chatStorage);
+    out.push({
+      channel: "whatsapp",
+      enabled: waOn,
+      connected: waOn && wa.problems.length === 0 && wa.last_ingest_at !== null,
+      auth: "local",
+      ...wa,
+    });
+    const ct = base("contacts");
+    out.push({
+      channel: "contacts",
+      enabled: true,
+      connected: ct.problems.length === 0 && ct.last_ingest_at !== null,
+      auth: "local",
+      ...ct,
+    });
+    return out;
+  }
+
+  async syncNow(channel: Channel): Promise<{ ok: boolean; message: string; counts?: Record<string, number> }> {
+    const last = this.lastManualSync.get(channel) ?? 0;
+    const wait = 60_000 - (Date.now() - last);
+    if (wait > 0) return { ok: false, message: `Rate limited: try again in ${Math.ceil(wait / 1000)}s.` };
+    this.lastManualSync.set(channel, Date.now());
+    if (channel === "linkedin") {
+      if (!this.allman) return { ok: false, message: "Pinned allman binary not found." };
+      const r = await runAllman(this.allman, ["sync", "--json"], 10 * 60_000);
+      if (r.code !== 0) return { ok: false, message: `allman sync failed (exit ${r.code}): ${r.stderr.slice(-300)}` };
+    }
+    const counts = this.ingest(channel);
+    const problem = this.state.get(channel)?.problem;
+    return counts
+      ? { ok: true, message: "Ingested.", counts }
+      : { ok: false, message: problem ?? "Ingest already running." };
+  }
+
+  /** Start periodic ingest, the allman store watcher and the listen supervisor. */
+  start(): void {
+    this.ingest("contacts");
+    for (const s of ["imessage", "whatsapp", "linkedin"] as Source[]) this.ingest(s);
+    this.timers.push(setInterval(() => this.ingest("imessage"), 30_000));
+    this.timers.push(setInterval(() => this.ingest("whatsapp"), 30_000));
+    this.timers.push(setInterval(() => this.ingest("contacts"), 60 * 60_000));
+    // Fallback in case FSEvents misses a write.
+    this.timers.push(setInterval(() => this.ingest("linkedin"), 60_000));
+    this.startLinkedInWatch();
+  }
+
+  private startLinkedInWatch(): void {
+    const dir = accountDir(this.p.allmanStore, this.config.linkedin.account);
+    if (!dir) {
+      // Not logged in yet: look again in a minute (login can happen while the daemon runs).
+      setTimeout(() => this.startLinkedInWatch(), 60_000);
+      return;
+    }
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    const nudge = () => {
+      if (pending) return;
+      pending = setTimeout(() => {
+        pending = null;
+        this.ingest("linkedin");
+      }, 750);
+    };
+    this.watcher = watch(dir, { recursive: true }, (_e, file) => {
+      if (file && (file.endsWith(".jsonl") || file.endsWith("RECORD.json"))) nudge();
+    });
+    let auth = "unknown";
+    try {
+      auth = readAuth(dir).status;
+    } catch {}
+    if (this.allman && auth === "authenticated") {
+      if (otherListenerRunning()) {
+        this.log("another allman listen is running for this store; watching the store only");
+      } else {
+        this.listener = new ListenSupervisor(this.allman, nudge, this.log);
+        this.listener.start();
+      }
+    }
+  }
+
+  stop(): void {
+    for (const t of this.timers) clearInterval(t);
+    this.watcher?.close();
+    this.listener?.stop();
+    this.index.close();
+  }
+
+  /** Accept MCP sessions on the unix socket. */
+  listen(): ReturnType<typeof createServer> {
+    mkdirSync(this.p.appSupport, { recursive: true, mode: 0o700 });
+    if (existsSync(this.p.socket)) rmSync(this.p.socket);
+    const server = createServer((conn) => this.accept(conn));
+    const prevMask = process.umask(0o177); // socket created 0600
+    server.listen(this.p.socket, () => process.umask(prevMask));
+    return server;
+  }
+
+  private accept(conn: Socket): void {
+    let buf = Buffer.alloc(0);
+    const onData = (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      const nl = buf.indexOf(10);
+      if (nl < 0) {
+        if (buf.length > 4096) conn.destroy();
+        return;
+      }
+      conn.off("data", onData);
+      let label = "";
+      try {
+        label = String(JSON.parse(buf.subarray(0, nl).toString("utf8")).client ?? "");
+      } catch {}
+      if (!this.config.clients[label]) {
+        this.audit.write({ event: "client_rejected", client: label.slice(0, 40) });
+        conn.end(
+          `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: `Client '${label}' is not on this install's allowlist.` } })}\n`,
+        );
+        return;
+      }
+      const input = new PassThrough();
+      input.write(buf.subarray(nl + 1));
+      conn.pipe(input);
+      const mcp = buildServer(this, { label });
+      mcp.server.oninitialized = () => {
+        const info = mcp.server.getClientVersion();
+        const caps = mcp.server.getClientCapabilities();
+        // M0 spike record: what each harness reports about itself and whether it offers elicitation.
+        this.audit.write({
+          event: "client_connected",
+          client: label,
+          client_info: info ? { name: info.name, version: info.version } : null,
+          elicitation: caps?.elicitation
+            ? Object.keys(caps.elicitation).length
+              ? Object.keys(caps.elicitation)
+              : ["form"]
+            : false,
+        });
+      };
+      const transport = new StdioServerTransport(input, conn);
+      conn.on("close", () => void mcp.close().catch(() => {}));
+      conn.on("error", () => {});
+      void mcp.connect(transport);
+    };
+    conn.on("data", onData);
+  }
+}
+
+export async function runDaemon(): Promise<void> {
+  process.umask(0o077);
+  const p = getPaths();
+  const config = await loadConfig(p);
+  const d = new Daemon(p, config);
+  d.listen();
+  d.start();
+  console.error(`[switchboardd] listening on ${p.socket}`);
+  const shutdown = () => {
+    d.stop();
+    rmSync(p.socket, { force: true });
+    process.exit(0);
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}

@@ -1,0 +1,142 @@
+/**
+ * Wrapper around the pinned allman binary. All LinkedIn network I/O goes through allman; arguments
+ * are always passed as an argv array (never through a shell), with an absolute --store and, when
+ * configured, --account.
+ */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+export const ALLMAN_VERSION = "0.7.1";
+/** sha256 of the v0.7.1 darwin-arm64 release asset, pinned in-repo (scripts/fetch-allman.sh verifies it). */
+export const ALLMAN_SHA256_DARWIN_ARM64 = "381e05ce49a5ff1ca261923b2ac8bdb91c87348a947c12859a453411e4a06a1b";
+
+export interface AllmanOpts {
+  bin: string;
+  store: string;
+  account: string | null;
+}
+
+/** Locate the pinned allman: an explicit path (SWITCHBOARD_ALLMAN), else next to the installed switchboard, else vendor/. */
+export function findAllman(p: { installDir: string; allmanBin: string | null }): string | null {
+  if (p.allmanBin) return existsSync(p.allmanBin) ? p.allmanBin : null;
+  for (const c of [join(p.installDir, "allman"), join(import.meta.dir, "../../../vendor/allman")])
+    if (existsSync(c)) return c;
+  return null;
+}
+
+export function argv(o: AllmanOpts, ...args: string[]): string[] {
+  const out = [o.bin, ...args, "--store", o.store];
+  if (o.account) out.push("--account", o.account);
+  return out;
+}
+
+export async function runAllman(
+  o: AllmanOpts,
+  args: string[],
+  timeoutMs = 120_000,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(argv(o, ...args), {
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+    env: { ...process.env },
+  });
+  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  clearTimeout(timer);
+  return { code, stdout, stderr };
+}
+
+export async function allmanVersion(bin: string): Promise<string | null> {
+  const p = Bun.spawnSync([bin, "--version"], { stdout: "pipe", stderr: "pipe" });
+  return p.exitCode === 0 ? p.stdout.toString().trim() : null;
+}
+
+/**
+ * Supervises `allman listen` (which itself appends incoming messages to the store, which we watch).
+ * Restarts with exponential backoff. Event lines on stdout are only used as a nudge to re-ingest;
+ * their content is not parsed into the index directly (the store is the source of truth).
+ */
+export class ListenSupervisor {
+  private proc: ReturnType<typeof Bun.spawn> | null = null;
+  private stopped = false;
+  private backoffMs = 2_000;
+  lastEventAt: number | null = null;
+  connected = false;
+
+  constructor(
+    private o: AllmanOpts,
+    private onEvent: () => void,
+    private log: (msg: string) => void,
+  ) {}
+
+  get running(): boolean {
+    return this.proc !== null;
+  }
+
+  start(): void {
+    if (this.stopped || this.proc) return;
+    const proc = Bun.spawn(argv(this.o, "listen"), {
+      stdout: "pipe",
+      stderr: "pipe",
+      stdin: "ignore",
+      env: { ...process.env },
+    });
+    this.proc = proc;
+    this.log(`allman listen started (pid ${proc.pid})`);
+    (async () => {
+      const decoder = new TextDecoder();
+      let buf = "";
+      for await (const chunk of proc.stdout as ReadableStream<Uint8Array>) {
+        buf += decoder.decode(chunk, { stream: true });
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          nl = buf.indexOf("\n");
+          let ev: { event?: string };
+          try {
+            ev = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          this.lastEventAt = Date.now();
+          if (ev.event === "connected") {
+            this.connected = true;
+            this.backoffMs = 2_000;
+          }
+          if (ev.event?.startsWith("message.") || ev.event === "read_receipt" || ev.event === "reaction")
+            this.onEvent();
+        }
+      }
+    })().catch(() => {});
+    proc.exited.then((code) => {
+      this.proc = null;
+      this.connected = false;
+      if (this.stopped) return;
+      this.log(`allman listen exited (${code}); restarting in ${this.backoffMs / 1000}s`);
+      setTimeout(() => this.start(), this.backoffMs);
+      this.backoffMs = Math.min(this.backoffMs * 2, 5 * 60_000);
+    });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.proc?.kill();
+  }
+}
+
+/** Is any other `allman listen` process already running (e.g. allman-mac's)? */
+export function otherListenerRunning(ownPid?: number): boolean {
+  const p = Bun.spawnSync(["pgrep", "-f", "allman.* listen"], { stdout: "pipe" });
+  const pids = p.stdout
+    .toString()
+    .split("\n")
+    .map((s) => Number(s.trim()))
+    .filter((n) => n && n !== process.pid && n !== ownPid);
+  return pids.length > 0;
+}

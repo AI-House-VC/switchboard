@@ -1,0 +1,134 @@
+/**
+ * `switchboard install`: copy the signed binary and pinned allman into ~/Applications/Switchboard,
+ * load the LaunchAgent, point the user at the Full Disk Access pane, register Claude Code, and print
+ * first-ingest counts (never message text). Installing authorizes no outbound message.
+ */
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { findAllman } from "../adapters/linkedin/allman.ts";
+import { accountDir } from "../adapters/linkedin/store.ts";
+import { DEFAULT_CONFIG, paths } from "../config.ts";
+
+export const LABEL = "vc.aihouse.switchboard";
+export const plistPath = () => join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
+
+export function plist(bin: string, logFile: string): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key><array><string>${esc(bin)}</string><string>daemon</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardErrorPath</key><string>${esc(logFile)}</string>
+  <key>StandardOutPath</key><string>${esc(logFile)}</string>
+</dict>
+</plist>
+`;
+}
+
+function sh(cmd: string[], quiet = false): number {
+  const r = Bun.spawnSync(cmd, { stdout: quiet ? "pipe" : "inherit", stderr: quiet ? "pipe" : "inherit" });
+  return r.exitCode;
+}
+
+export async function runInstall(opts: {
+  from: string;
+  noClaude?: boolean;
+  noOpenSettings?: boolean;
+}): Promise<number> {
+  const p = paths();
+  mkdirSync(p.installDir, { recursive: true, mode: 0o700 });
+  mkdirSync(p.appSupport, { recursive: true, mode: 0o700 });
+  mkdirSync(p.logsDir, { recursive: true, mode: 0o700 });
+
+  // 1. Binaries
+  const bin = join(p.installDir, "switchboard");
+  if (opts.from !== bin) copyFileSync(opts.from, bin);
+  chmodSync(bin, 0o755);
+  const sig = Bun.spawnSync(["codesign", "-dv", bin], { stderr: "pipe" }).stderr.toString();
+  const authority = /Authority=(.*)/.exec(sig)?.[1];
+  console.log(
+    `• switchboard → ${bin} (${authority ? `signed by ${authority}` : "ad-hoc signed: FDA will reset on every rebuild"})`,
+  );
+  const allman = findAllman(p);
+  if (allman && allman !== join(p.installDir, "allman")) {
+    copyFileSync(allman, join(p.installDir, "allman"));
+    chmodSync(join(p.installDir, "allman"), 0o755);
+  }
+  console.log(
+    allman
+      ? `• allman → ${join(p.installDir, "allman")}`
+      : "! pinned allman not found; run scripts/fetch-allman.sh and reinstall",
+  );
+
+  if (!existsSync(p.configFile)) {
+    writeFileSync(p.configFile, `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`, { mode: 0o600 });
+    console.log(`• config → ${p.configFile}`);
+  }
+
+  // 2. LaunchAgent
+  const uid = process.getuid?.() ?? 0;
+  const plistFile = plistPath();
+  mkdirSync(join(homedir(), "Library/LaunchAgents"), { recursive: true });
+  writeFileSync(plistFile, plist(bin, p.daemonLog));
+  sh(["launchctl", "bootout", `gui/${uid}/${LABEL}`], true);
+  if (sh(["launchctl", "bootstrap", `gui/${uid}`, plistFile]) !== 0) {
+    console.error("✗ launchctl bootstrap failed");
+    return 1;
+  }
+  console.log(`• LaunchAgent ${LABEL} loaded`);
+
+  // 3. Permissions: the user grants FDA to the binary (needs their hands, once per signing identity).
+  if (!opts.noOpenSettings) {
+    console.log(
+      `\nGrant Full Disk Access to:\n    ${bin}\nOpening System Settings → Privacy & Security → Full Disk Access (use + and pick the file; ⌘⇧G to paste the path).`,
+    );
+    sh(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], true);
+  }
+
+  // 4. LinkedIn
+  if (!accountDir(p.allmanStore, null)) {
+    console.log(
+      `\nLinkedIn isn't logged in. Run this (opens a browser; Switchboard never sees your credentials):\n    ${join(p.installDir, "allman")} login --store ${p.allmanStore}`,
+    );
+  }
+
+  // 5. Claude Code / Desktop
+  if (!opts.noClaude) {
+    sh(["claude", "mcp", "remove", "--scope", "user", "switchboard"], true);
+    const ok =
+      sh(
+        ["claude", "mcp", "add", "--scope", "user", "switchboard", "--", bin, "mcp", "--client", "claude-code"],
+        true,
+      ) === 0;
+    console.log(ok ? "• Claude Code: registered (user scope)" : "! Claude Code CLI not found; skipped");
+    console.log(
+      `\nClaude Desktop: add this to ~/Library/Application Support/Claude/claude_desktop_config.json under "mcpServers":\n` +
+        JSON.stringify({ switchboard: { command: bin, args: ["mcp", "--client", "claude-desktop"] } }, null, 2),
+    );
+  }
+
+  // 6. First ingest: counts only.
+  const statusFile = join(p.appSupport, "status.json");
+  for (let i = 0; i < 20; i++) {
+    await Bun.sleep(500);
+    if (existsSync(statusFile)) break;
+  }
+  if (existsSync(statusFile)) {
+    const s = JSON.parse(readFileSync(statusFile, "utf8")) as {
+      channels: Array<{ channel: string; last_ingest: Record<string, number> | null; problems: string[] }>;
+    };
+    console.log("\nFirst ingest:");
+    for (const c of s.channels)
+      console.log(
+        `  ${c.channel}: ${c.last_ingest ? JSON.stringify(c.last_ingest) : "—"}${c.problems.length ? `  (${c.problems.join("; ")})` : ""}`,
+      );
+  }
+  console.log("\nRun `switchboard doctor` after granting Full Disk Access.");
+  return 0;
+}
