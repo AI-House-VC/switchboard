@@ -37,7 +37,7 @@ export function whatsappFiles(dir: string) {
 }
 
 /** private '<n>@lid' id → phone number, from WhatsApp's own account and address-book tables. */
-function lidMap(lidDb: Database | undefined, contactsDb: Database | undefined): Map<string, string> {
+export function lidMap(lidDb: Database | undefined, contactsDb: Database | undefined): Map<string, string> {
   const out = new Map<string, string>();
   const pull = (db: Database | undefined, sql: string) => {
     if (!db) return;

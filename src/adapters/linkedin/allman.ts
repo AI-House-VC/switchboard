@@ -130,13 +130,21 @@ export class ListenSupervisor {
   }
 }
 
-/** Is any other `allman listen` process already running (e.g. allman-mac's)? */
-export function otherListenerRunning(ownPid?: number): boolean {
-  const p = Bun.spawnSync(["pgrep", "-f", "allman.* listen"], { stdout: "pipe" });
-  const pids = p.stdout
+/**
+ * Is another `allman listen` already running for this store (e.g. allman-mac's)? A listener started
+ * without --store may be using this store too, so it counts; one on a different --store doesn't.
+ */
+export function otherListenerRunning(store: string, ownPid?: number): boolean {
+  const p = Bun.spawnSync(["ps", "-ax", "-o", "pid=,command="], { stdout: "pipe" });
+  return p.stdout
     .toString()
     .split("\n")
-    .map((s) => Number(s.trim()))
-    .filter((n) => n && n !== process.pid && n !== ownPid);
-  return pids.length > 0;
+    .some((line) => {
+      const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+      if (!m) return false;
+      const pid = Number(m[1]);
+      const cmd = m[2] ?? "";
+      if (pid === process.pid || pid === ownPid || !/allman\S*\s+listen\b/.test(cmd)) return false;
+      return !cmd.includes("--store") || cmd.includes(`--store ${store}`);
+    });
 }

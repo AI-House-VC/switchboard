@@ -137,6 +137,32 @@ export async function runDoctor(): Promise<number> {
     );
   }
 
+  // Sending (M3)
+  if (existsSync(p.outboxDb)) {
+    const mode = statSync(p.outboxDb).mode & 0o777;
+    say(
+      mode === 0o600 ? "ok" : "fail",
+      `outbox.db mode ${mode.toString(8)}`,
+      mode === 0o600 ? undefined : `chmod 600 "${p.outboxDb}"`,
+    );
+  }
+  if (existsSync(statusFile)) {
+    const port = (JSON.parse(readFileSync(statusFile, "utf8")) as { approval_port?: number | null }).approval_port;
+    say(
+      port ? "ok" : "warn",
+      port ? `Approval page listening on 127.0.0.1:${port}` : "Approval page not running",
+      port ? undefined : "Restart the daemon (switchboard install).",
+    );
+  }
+  say(
+    existsSync("/Applications/WhatsApp.app") ? "ok" : "warn",
+    `WhatsApp desktop app ${existsSync("/Applications/WhatsApp.app") ? "installed (prefill handoff available)" : "not in /Applications (WhatsApp handoff unavailable)"}`,
+  );
+  console.log(
+    "  iMessage send needs macOS Automation permission for switchboard → Messages; macOS asks on the first send.\n" +
+      "  Known gap: approval via the harness form or the local page isn't proven to be a human (docs/DECISIONS.md).",
+  );
+
   // Claude Code registration
   const claude = Bun.spawnSync(["claude", "mcp", "get", "switchboard"], { stdout: "pipe", stderr: "pipe" });
   say(

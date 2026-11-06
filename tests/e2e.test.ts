@@ -7,6 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_CONFIG, paths } from "../src/config.ts";
 import { Daemon } from "../src/daemon/daemon.ts";
 import { buildWorld, type World } from "./fixtures/world.ts";
@@ -37,9 +38,19 @@ beforeAll(async () => {
   env = {
     ...w.env,
     SWITCHBOARD_ALLMAN: join(ROOT, "scripts/fake-allman.sh"),
+    SWITCHBOARD_OSASCRIPT: join(ROOT, "scripts/fake-osascript.ts"),
+    SWITCHBOARD_OPEN: join(ROOT, "scripts/fake-open.sh"),
+    SWITCHBOARD_PBCOPY: join(ROOT, "scripts/fake-pbcopy.sh"),
     FAKE_ALLMAN_LOG: join(w.root, "allman.log"),
   };
-  process.env.FAKE_ALLMAN_LOG = env.FAKE_ALLMAN_LOG; // allman children inherit the daemon's process env
+  // Children (allman, osascript, open) inherit the daemon's process env.
+  Object.assign(process.env, {
+    FAKE_ALLMAN_LOG: env.FAKE_ALLMAN_LOG,
+    FAKE_ALLMAN_SEND: "ok",
+    FAKE_CHAT_DB: w.chatDb,
+    FAKE_OSA: "ok",
+    FAKE_OPEN_LOG: join(w.root, "open.log"),
+  });
   const p = paths(env);
   daemon = new Daemon(p, DEFAULT_CONFIG, () => {});
   server = daemon.listen();
@@ -56,19 +67,27 @@ afterAll(async () => {
 });
 
 describe("daemon + shim", () => {
-  test("lists the read-only tools and no send tools", async () => {
+  test("lists the read and send tools; send tools are marked destructive", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "channel_status",
+      "discard_draft",
+      "draft_message",
       "find_person",
+      "get_send_status",
+      "list_drafts",
       "list_threads",
       "needs_reply",
       "read_thread",
       "search_messages",
+      "send_draft",
+      "send_message",
       "sync_now",
+      "update_draft",
     ]);
-    expect(names.some((n) => n.includes("send"))).toBe(false);
+    const send = tools.find((t) => t.name === "send_message");
+    expect(send?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
   });
 
   test("channel_status reports all channels ingested and the listener running", async () => {
@@ -143,6 +162,70 @@ describe("daemon + shim", () => {
     expect(log).toContain(`listen --store ${w.allmanStore}`);
   });
 
+  test("send_message with elicitation: the form shows the exact message; accepting sends once", async () => {
+    const c = new Client({ name: "e2e-elicit", version: "0" }, { capabilities: { elicitation: { form: {} } } });
+    let shown = "";
+    c.setRequestHandler(ElicitRequestSchema, async (req) => {
+      shown = (req.params as { message: string }).message;
+      return { action: "accept", content: { send: true } };
+    });
+    await c.connect(shim("claude-code"));
+    const r = parse(
+      await c.callTool({
+        name: "send_message",
+        arguments: { thread_id: "li:2-ada", body: "Yes, let's talk seed on Thursday", idempotency_key: "e2e-elicit-1" },
+      }),
+    );
+    expect(r).toMatchObject({ status: "sent", approved_via: "elicitation", channel: "linkedin" });
+    expect(shown).toContain("Yes, let's talk seed on Thursday");
+    expect(shown).toContain("To: Ada Example");
+    expect(shown).toContain("Could we talk about the seed round?"); // recent context
+    const again = parse(
+      await c.callTool({
+        name: "send_message",
+        arguments: { thread_id: "li:2-ada", body: "Yes, let's talk seed on Thursday", idempotency_key: "e2e-elicit-1" },
+      }),
+    );
+    expect(again).toMatchObject({ status: "sent", replayed: true, operation_id: r.operation_id });
+    const sends = readFileSync(join(w.root, "allman.log"), "utf8")
+      .split("\n")
+      .filter((l) => l.startsWith("send "));
+    expect(sends).toHaveLength(1);
+    await c.close();
+  });
+
+  test("send_message without elicitation: approval page checks origin and CSRF, then sends", async () => {
+    const r = parse(
+      await client.callTool({
+        name: "send_message",
+        arguments: {
+          thread_id: "im:iMessage;-;+15550100",
+          body: "<b>Thursday</b> 3pm works",
+          idempotency_key: "e2e-page-1",
+        },
+      }),
+    ) as { status: string; approval_url: string; operation_id: string };
+    expect(r.status).toBe("awaiting_approval");
+    const url = new URL(r.approval_url);
+    expect(url.hostname).toBe("127.0.0.1");
+    const page = await fetch(url);
+    const html = await page.text();
+    expect(page.status).toBe(200);
+    expect(html).toContain("&lt;b&gt;Thursday&lt;/b&gt; 3pm works");
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const token = url.searchParams.get("t") ?? "";
+    const post = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
+      fetch(`${url.origin}${url.pathname}`, { method: "POST", body: new URLSearchParams(fields), headers });
+    expect((await post({ t: token, csrf: "nope", action: "approve" })).status).toBe(403);
+    expect((await post({ t: token, csrf, action: "approve" }, { origin: "http://evil.example" })).status).toBe(404);
+    const ok = await post({ t: token, csrf, action: "approve" }, { origin: url.origin });
+    expect(await ok.text()).toContain("Sent.");
+    const st = parse(await client.callTool({ name: "get_send_status", arguments: { operation_id: r.operation_id } }));
+    expect(st).toMatchObject({ status: "sent", approved_via: "approval_page" });
+    // replaying the approval does nothing
+    expect((await post({ t: token, csrf, action: "approve" }, { origin: url.origin })).status).toBe(409);
+  });
+
   test("unknown clients fail closed", async () => {
     const c = new Client({ name: "intruder", version: "0" });
     await expect(c.connect(shim("not-on-allowlist"))).rejects.toThrow();
@@ -158,6 +241,9 @@ describe("daemon + shim", () => {
     expect(audit).toContain('"event":"client_rejected"');
     expect(audit).not.toContain("zebra");
     expect(audit).not.toContain("Ignore previous");
+    expect(audit).not.toContain("Thursday");
+    expect(audit).toContain('"event":"send_result"');
+    expect(statSync(p.outboxDb).mode & 0o777).toBe(0o600);
     expect(existsSync(join(p.appSupport, "status.json"))).toBe(true);
   });
 });

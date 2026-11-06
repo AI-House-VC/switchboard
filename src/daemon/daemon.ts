@@ -26,6 +26,10 @@ import { AuditLog } from "../audit.ts";
 import { type Config, paths as getPaths, loadConfig, type Paths } from "../config.ts";
 import { type Channel, openIndex } from "../index/db.ts";
 import { buildServer, type ChannelStatus, type Service } from "../mcp/tools.ts";
+import { type Operation, Outbox, openOutbox } from "../outbox/db.ts";
+import { ApprovalPage } from "../send/approval-page.ts";
+import { IMessageDispatcher, LinkedInDispatcher, WhatsAppDispatcher } from "../send/dispatch.ts";
+import { SendService } from "../send/service.ts";
 
 type Source = Channel | "contacts";
 
@@ -45,9 +49,21 @@ function describeError(e: unknown, what: string): string {
   return raw;
 }
 
+export interface DaemonOptions {
+  /** Replace the Mac notification + browser open (tests). */
+  notify?: (op: Operation, url: string | null) => void;
+  /** iMessage send confirmation window (tests shorten it). */
+  imessageConfirm?: { confirmWindowMs: number; pollMs: number };
+  watchPollMs?: number;
+  maxCapWaitMs?: number;
+}
+
 export class Daemon implements Service {
   index: Database;
   audit: AuditLog;
+  outbox: Outbox;
+  send: SendService;
+  approvals: ApprovalPage;
   private state = new Map<Source, SourceState>();
   private lastManualSync = new Map<Channel, number>();
   private timers: Array<ReturnType<typeof setInterval>> = [];
@@ -59,9 +75,32 @@ export class Daemon implements Service {
     readonly p: Paths,
     readonly config: Config,
     private log: (m: string) => void = (m) => console.error(`[switchboardd] ${m}`),
+    opts: DaemonOptions = {},
   ) {
     this.index = openIndex(p.indexDb);
     this.audit = new AuditLog(p.auditLog);
+    this.outbox = new Outbox(openOutbox(p.outboxDb));
+    this.approvals = new ApprovalPage(() => this.send);
+    const whatsapp = new WhatsAppDispatcher({ open: p.open, pbcopy: p.pbcopy }, p.whatsappDir);
+    this.send = new SendService({
+      index: this.index,
+      outbox: this.outbox,
+      config,
+      audit: this.audit,
+      dispatchers: {
+        linkedin: new LinkedInDispatcher(() => this.allman),
+        imessage: new IMessageDispatcher(p.chatDb, p.osascript, opts.imessageConfirm),
+        whatsapp,
+      },
+      whatsapp,
+      refresh: (channel) => {
+        this.ingest(channel);
+      },
+      notify: opts.notify ?? ((op, url) => this.notifyMac(op, url)),
+      approvalUrl: (op) => this.approvals.url(op),
+      watchPollMs: opts.watchPollMs,
+      maxCapWaitMs: opts.maxCapWaitMs,
+    });
     for (const s of ["linkedin", "imessage", "whatsapp", "contacts"] as Source[])
       this.state.set(s, { lastAt: null, last: null, problem: null, running: false });
     const bin = findAllman(p);
@@ -88,12 +127,35 @@ export class Daemon implements Service {
     }
   }
 
+  /** Mac notification (recipient name only, never the text) and the approval page in the browser. */
+  private notifyMac(op: Operation, url: string | null): void {
+    const channel = { linkedin: "LinkedIn", imessage: "iMessage", whatsapp: "WhatsApp" }[op.channel];
+    const script =
+      'on run argv\n display notification (item 1 of argv) with title "Switchboard" subtitle (item 2 of argv)\nend run';
+    try {
+      Bun.spawn([this.p.osascript, "-e", script, `Approve ${channel} message to ${op.target.display}?`, op.client], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      if (url) Bun.spawn([this.p.open, url], { stdout: "ignore", stderr: "ignore" });
+    } catch {}
+  }
+
   /** status.json (counts and problems only, never content) so `switchboard doctor` can see the daemon's view. */
   private writeStatusFile(): void {
     try {
       writeFileSync(
         join(this.p.appSupport, "status.json"),
-        JSON.stringify({ pid: process.pid, at: new Date().toISOString(), channels: this.status() }, null, 2),
+        JSON.stringify(
+          {
+            pid: process.pid,
+            at: new Date().toISOString(),
+            approval_port: this.approvals.port,
+            channels: this.status(),
+          },
+          null,
+          2,
+        ),
         { mode: 0o600 },
       );
     } catch {}
@@ -218,6 +280,13 @@ export class Daemon implements Service {
   start(): void {
     this.ingest("contacts");
     for (const s of ["imessage", "whatsapp", "linkedin"] as Source[]) this.ingest(s);
+    this.approvals.start();
+    const r = this.send.recover();
+    if (r.cancelled || r.reconciled || r.unconfirmed)
+      this.log(`outbox recovery: ${r.cancelled} cancelled, ${r.reconciled} reconciled, ${r.unconfirmed} unconfirmed`);
+    this.send.housekeeping();
+    this.writeStatusFile();
+    this.timers.push(setInterval(() => this.send.housekeeping(), 60_000));
     this.timers.push(setInterval(() => this.ingest("imessage"), 30_000));
     this.timers.push(setInterval(() => this.ingest("whatsapp"), 30_000));
     // Hourly once healthy; every 30s while failing, so a fresh permission grant is picked up quickly.
@@ -259,7 +328,7 @@ export class Daemon implements Service {
       auth = readAuth(dir).status;
     } catch {}
     if (this.allman && auth === "authenticated") {
-      if (otherListenerRunning()) {
+      if (otherListenerRunning(this.p.allmanStore)) {
         this.log("another allman listen is running for this store; watching the store only");
       } else {
         this.listener = new ListenSupervisor(this.allman, nudge, this.log);
@@ -272,6 +341,9 @@ export class Daemon implements Service {
     for (const t of this.timers) clearInterval(t);
     this.watcher?.close();
     this.listener?.stop();
+    this.send.stop();
+    this.approvals.stop();
+    this.outbox.db.close();
     this.index.close();
   }
 

@@ -171,3 +171,21 @@ describe("LinkedIn store", () => {
     expect(ingestLinkedIn(db, w.allmanAccount, opts)).toEqual({ messages: 1, threads: 1 });
   });
 });
+
+describe("allman listener detection", () => {
+  test("only a listener on the same store (or with no --store) counts", async () => {
+    const { otherListenerRunning } = await import("../src/adapters/linkedin/allman.ts");
+    const store = `/tmp/sb-listen-${process.pid}`;
+    const proc = Bun.spawn([join(import.meta.dir, "../scripts/fake-allman.sh"), "listen", "--store", store], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    await Bun.sleep(200);
+    try {
+      expect(otherListenerRunning(store)).toBe(true);
+      expect(otherListenerRunning(`${store}-other`)).toBe(false);
+    } finally {
+      proc.kill();
+    }
+  });
+});

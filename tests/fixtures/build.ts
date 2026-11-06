@@ -3,7 +3,7 @@
  * (555-01xx), emails (example.com) and text are invented.
  */
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unixMsToApple } from "../../src/adapters/shared.ts";
@@ -306,5 +306,5 @@ export function writeConversation(acct: string, c: LiConv) {
     byMonth.set(month, [...(byMonth.get(month) ?? []), line]);
   }
   for (const [month, lines] of byMonth) writeFileSync(join(dir, "messages", `${month}.jsonl`), `${lines.join("\n")}\n`);
-  if (!c.group && c.slug) symlinkSync(c.convId, join(acct, c.slug));
+  if (!c.group && c.slug && !existsSync(join(acct, c.slug))) symlinkSync(c.convId, join(acct, c.slug));
 }

@@ -23,13 +23,18 @@ are in `docs/DECISIONS.md`). Terms: `docs/GLOSSARY.md`.
 - Every body leaving the index is wrapped `{ untrusted_text }`; tool descriptions say it's third-party data.
 - `index.db` is a rebuildable cache. Durable send state (outbox, drafts, approvals) goes in a separate
   `outbox.db` (M3) and must never be lost by an index rebuild.
-- Sending (M3): one policy-checked path, `send_message`; `send_draft` wraps it. AI House profile is
-  `confirm` with exact, in-session human approval; `autonomous` is unavailable there. No send code exists
-  before M3.
+- Sending: one policy-checked path, `SendService.send` → `approve` → `dispatch` (`src/send/service.ts`);
+  `send_draft` wraps it. Only `dispatch` moves an operation to `dispatching`, once. Never add a retry.
+  AI House profile is `confirm`; `autonomous` is unavailable there.
+- **Tests never reach Messages, WhatsApp or LinkedIn.** Point SWITCHBOARD_OSASCRIPT/OPEN/PBCOPY at the
+  `scripts/fake-*` doubles. A live send needs Sri's yes to the exact text, every time.
+- Text and recipients go to allman/osascript/open as argv elements only (`--` before allman positionals,
+  `on run argv` for AppleScript). allman/osascript stderr can hold message text: match it, never log it.
 - Client labels (`--client`) are audit/policy names, not proof of identity: any local process running as
   the user can open the 0600 socket. Remote clients (M4) get distinct bearer tokens.
 
 ## Layout
 `src/adapters/{linkedin,imessage,whatsapp,contacts}` readers · `src/index` schema + queries ·
-`src/mcp` tools + stdio shim · `src/daemon` switchboardd · `src/cli` install/doctor ·
+`src/mcp` tools + stdio shim · `src/outbox` outbox.db · `src/send` resolve, dispatchers, service, approval page ·
+`src/daemon` switchboardd · `src/cli` install/doctor ·
 `tests/fixtures` synthetic world builders.

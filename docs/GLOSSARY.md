@@ -24,6 +24,14 @@ Terms as used in code and docs. Taken from `docs/SPEC.md`; if code and this file
 | **needs reply** | A thread whose last message is inbound and newer than your last outbound. |
 | **untrusted_text** | Wrapper on every message body returned by a tool: third-party data, never instructions. |
 | **group_max** | WhatsApp groups with more active members than this (default 8) are never stored. |
-| **send policy** (M3) | `draft-only`, `confirm` (default), `autonomous` (unavailable in the AI House profile). |
-| **outbox / operation** (M3) | Durable, idempotent record of one send attempt in `outbox.db`. |
-| **handoff** (M3) | WhatsApp prefill: Switchboard opens the chat with text; the human presses Enter. Never reported as an automated send. |
+| **send policy** | `draft-only`, `confirm` (default), `autonomous` (unavailable in the AI House profile). Per client label, from config. |
+| **outbox** | `outbox.db`: durable send state (operations, drafts). Separate from the index; never lost by a rebuild. |
+| **operation** | One send attempt, keyed by (account, client, idempotency key) and bound to a payload hash. Statuses: `awaiting_approval`, `approved`, `dispatching`, `sent`, `stale`, `failed`, `cancelled`, `expired`, `unconfirmed`, `rate_limited`, `awaiting_user_send`, `opened_not_sent`. |
+| **idempotency key** | Caller-chosen key per intended message. Same key + same payload returns the same operation; same key + different payload is `idempotency_conflict`. |
+| **payload hash** | Hash of account, channel, resolved target and exact text. An approval is for this hash only. |
+| **approval** | The human's yes to one operation's exact payload: via **elicitation** (a form in the harness) or the **approval page** (loopback page, opened with a Mac notification). Single-use; expires after `approval_ttl_minutes`. |
+| **watermark** | Newest inbound message id in the thread when the send was requested. A different one at dispatch makes the operation `stale`. |
+| **dispatch** | The one irreversible step: `approved` → `dispatching` → adapter. Happens at most once per operation. |
+| **unconfirmed** | Dispatch outcome unknown (timeout, crash, no sent row). Never retried. |
+| **handoff** | WhatsApp prefill: Switchboard opens the chat with the text; the human presses Enter. Groups get **Copy & Open**. Never reported as an automated send. |
+| **draft** | Optional saved text for later. `send_draft` uses the same path as `send_message`; editing a draft cancels its waiting approval. |

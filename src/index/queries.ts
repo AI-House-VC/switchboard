@@ -61,6 +61,19 @@ function threadOut(db: Database, t: ThreadDb): ThreadOut {
   };
 }
 
+export function getThread(db: Database, id: string): ThreadOut | null {
+  const t = db.query("select * from threads where id = ?").get(id) as ThreadDb | null;
+  return t ? threadOut(db, t) : null;
+}
+
+/** Newest inbound message id in a thread: the freshness watermark a send approval is bound to. */
+export function newestInboundId(db: Database, threadId: string): string | null {
+  const r = db
+    .query("select id from messages where thread_id = ? and is_from_me = 0 order by ts desc, rowid desc limit 1")
+    .get(threadId) as { id: string } | null;
+  return r?.id ?? null;
+}
+
 export function listThreads(
   db: Database,
   o: { channel?: Channel; since?: number; unread_only?: boolean; limit?: number },
