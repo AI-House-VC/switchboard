@@ -63,7 +63,8 @@ button{font:inherit;padding:10px 18px;border-radius:8px;border:0;cursor:pointer;
         "cache-control": "no-store",
         "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
         "x-frame-options": "DENY",
-        "referrer-policy": "no-referrer",
+        // Not "no-referrer": with it Chrome sends `Origin: null` on the form POST and the origin check fails.
+        "referrer-policy": "same-origin",
       },
     });
   }

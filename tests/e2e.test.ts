@@ -211,6 +211,9 @@ describe("daemon + shim", () => {
     const page = await fetch(url);
     const html = await page.text();
     expect(page.status).toBe(200);
+    // Under "no-referrer" Chrome posts the form with `Origin: null`, which the origin check rejects
+    // (found live, 2026-11-07). "same-origin" keeps the real Origin and still leaks nothing cross-site.
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
     expect(html).toContain("&lt;b&gt;Thursday&lt;/b&gt; 3pm works");
     const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
     const token = url.searchParams.get("t") ?? "";
