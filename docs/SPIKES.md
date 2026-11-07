@@ -48,4 +48,13 @@ What this does and doesn't establish:
 Live acceptance runs (counts and statuses only):
 - 2026-11-06, LinkedIn, new 1:1 to the test colleague: `awaiting_approval` → `expired` after 10 minutes with no
   approval; nothing sent. Confirms the expiry path on the real install. A send still needs re-running.
+- 2026-11-07, LinkedIn, same send: the approval page answered "Not found" on Send. Cause: with
+  `Referrer-Policy: no-referrer` Chrome posts the form with `Origin: null`, which the origin check
+  rejects. Fixed (policy is now `same-origin`; e2e asserts it). Nothing sent.
+- 2026-11-07, LinkedIn, re-run: approved on the page → `stale` from allman's pre-send check; nothing sent.
+  Cause: LinkedIn already had a 1:1 conversation with the colleague that allman never synced (older than
+  its inbox sync window), so allman had no local history and counted her recent messages as unread.
+  `allman sync <conversation>` only works for conversations already in the store. Fix: before asking for
+  approval, a new-1:1 LinkedIn send runs `allman send --dry-run` and refuses with `not_synced` (or
+  `existing_thread` when the index has it) if the conversation exists. Remedy: a wider `allman sync --from`.
 - iMessage and WhatsApp live tests blocked by the Full Disk Access issue above.

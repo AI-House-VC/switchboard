@@ -14,7 +14,7 @@ import type { Config, SendPolicy } from "../config.ts";
 import type { Channel } from "../index/db.ts";
 import { getThread, newestInboundId, readThread } from "../index/queries.ts";
 import { type Draft, type Operation, type OpStatus, type Outbox, type Target, TERMINAL } from "../outbox/db.ts";
-import type { Dispatcher, DispatchResult, WhatsAppDispatcher } from "./dispatch.ts";
+import type { Dispatcher, DispatchResult, LinkedInDispatcher, WhatsAppDispatcher } from "./dispatch.ts";
 import { resolveTarget, SendError, type SendRequest } from "./resolve.ts";
 
 export { SendError };
@@ -274,6 +274,8 @@ export class SendService {
       return { ...this.statusOut(this.expireIfDue(existing)), replayed: true };
     }
 
+    if (target.channel === "linkedin" && !target.thread_id) await this.checkNewLinkedIn(target.native);
+
     const now = Date.now();
     const autonomous = policy === "autonomous" && this.inAutonomousScope(target);
     const op: Operation = {
@@ -352,6 +354,28 @@ export class SendService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A "new" LinkedIn conversation may already exist on LinkedIn without being synced. allman's pre-send
+   * check would then abort every send as stale after the human approved, and the approval page couldn't
+   * show the thread. Refuse before asking for approval instead.
+   */
+  private async checkNewLinkedIn(slug: string): Promise<void> {
+    const li = this.d.dispatchers.linkedin as Partial<LinkedInDispatcher>;
+    const p = li.probe ? await li.probe.call(li, slug) : null;
+    if (!p || p.is_new || !p.conv_id) return;
+    const tid = `li:${p.conv_id}`;
+    if (getThread(this.d.index, tid))
+      throw new SendError(
+        "existing_thread",
+        `There is already a LinkedIn conversation with this person (${tid}). Read it, then send with thread_id ${tid}.`,
+      );
+    throw new SendError(
+      "not_synced",
+      "There is already a LinkedIn conversation with this person that Switchboard hasn't synced, so it can't " +
+        "check for replies you haven't read. Sync older LinkedIn history (`allman sync --from <date>`), then try again.",
+    );
   }
 
   /** For the approval page: the operation, if the token matches. */

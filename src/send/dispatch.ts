@@ -103,6 +103,30 @@ export class LinkedInDispatcher implements Dispatcher {
       };
     return { status: "failed", detail: `allman send failed (exit ${r.code}).` };
   }
+
+  /**
+   * Ask allman (dry run: nothing sent) whether LinkedIn already has a 1:1 conversation with `slug`.
+   * allman's own pre-send check compares against its local copy of that conversation, so an existing
+   * conversation it never synced makes every send "stale" after approval. Found live, 2026-11-07.
+   * Returns null if allman can't answer (offline, auth); the pre-send check still guards the send.
+   */
+  async probe(slug: string): Promise<{ conv_id: string | null; is_new: boolean } | null> {
+    const o = this.allman();
+    if (!o) return null;
+    const argv = allmanSendArgv(o, slug, "(dry run)");
+    argv.splice(2, 0, "--dry-run");
+    const r = await run(argv, 30_000);
+    if (r.timedOut || r.code !== 0) return null;
+    try {
+      const j = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "{}") as {
+        convId?: string | null;
+        isNewConversation?: boolean;
+      };
+      return { conv_id: j.convId ?? null, is_new: j.isNewConversation === true };
+    } catch {
+      return null;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------- iMessage

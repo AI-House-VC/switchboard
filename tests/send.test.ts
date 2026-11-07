@@ -118,7 +118,7 @@ const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
 const sendLines = (e: Env) =>
   read(e.allmanLog)
     .split("\n")
-    .filter((l) => l.startsWith("send "));
+    .filter((l) => l.startsWith("send ") && !l.startsWith("send --dry-run"));
 const osaSends = (e: Env) =>
   read(e.osaLog)
     .split("\n")
@@ -191,6 +191,30 @@ describe("(i) direct send_message, no draft needed", () => {
         { body: "hi both", dry_run: true },
       ),
     ).rejects.toMatchObject({ code: "unsupported" });
+  });
+
+  test("new LinkedIn 1:1 that already exists on LinkedIn: refused before approval, nothing sent", async () => {
+    const k = (n: string) => ({ body: "Hello", idempotency_key: `k-li-probe-${n}` });
+    process.env.FAKE_ALLMAN_PROBE = "existing:2-unsynced";
+    await expect(
+      e.svc.send("claude-code", { channel: "linkedin", to: "new-person" }, k("1"), approve),
+    ).rejects.toMatchObject({ code: "not_synced" });
+    // the conversation is in the index under a different slug: point at the thread instead
+    process.env.FAKE_ALLMAN_PROBE = "existing:2-ada";
+    await expect(
+      e.svc.send("claude-code", { channel: "linkedin", to: "ada-renamed" }, k("2"), approve),
+    ).rejects.toMatchObject({ code: "existing_thread" });
+    expect(opCount(e)).toBe(0);
+    // allman can't answer: fall through to the normal path (its pre-send check still guards)
+    process.env.FAKE_ALLMAN_PROBE = "fail";
+    const r = await e.svc.send("claude-code", { channel: "linkedin", to: "new-person" }, k("3"), approve);
+    expect(r.status).toBe("sent");
+    process.env.FAKE_ALLMAN_PROBE = "new";
+    const r2 = await e.svc.send("claude-code", { channel: "linkedin", to: "other-person" }, k("4"), approve);
+    expect(r2.status).toBe("sent");
+    expect(sendLines(e)).toHaveLength(2);
+    expect(read(e.allmanLog)).toContain("send --dry-run --json --store");
+    delete process.env.FAKE_ALLMAN_PROBE;
   });
 
   test("iMessage only to Contacts; groups stay off until the spike", async () => {
