@@ -26,10 +26,14 @@ What this does and doesn't establish:
 - Overwriting the installed binary in place (same inode) makes macOS deny Full Disk Access to the relaunched
   daemon, even with an identical designated requirement. Install now copies to a temp file and renames.
 - With the "Switchboard Dev" identity the designated requirement is
-  `identifier "vc.aihouse.switchboard" and certificate leaf = H"…"`. Even so, on 2026-11-06 the M3 rebuild
-  (same requirement, new binary contents) lost Full Disk Access and needed a re-grant (remove and re-add
-  the binary in System Settings). Treat every rebuild as needing a re-grant until a Developer ID build (M5)
-  shows otherwise.
+  `identifier "vc.aihouse.switchboard" and certificate leaf = H"…"`, and the Full Disk Access entry stores
+  exactly that requirement. Even so, on macOS 26.6 (2026-11-06) FDA follows the **exact build**, not the
+  certificate: the original build (ecc05a2) still reads everything, while any rebuild (including ecc05a2
+  plus a one-line comment) gets EACCES/EPERM, and neither toggling the switch nor removing and re-adding
+  the binary restored it (entry updated, `auth_value` 2, same csreq). Cause not found: tccd's log isn't
+  readable from the session, and resetting TCC is a security setting only Sri may change. Next steps to
+  try: `tccutil reset SystemPolicyAllFiles vc.aihouse.switchboard` then re-grant; a reboot; or a
+  Developer ID–signed build (M5), which is the supported path.
 - WhatsApp's group container is covered by macOS's separate "data from other apps" permission, which is why
   WhatsApp could be read before Full Disk Access was granted while iMessage and Contacts couldn't.
 
