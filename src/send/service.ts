@@ -327,10 +327,13 @@ export class SendService {
 
   private expireIfDue(op: Operation): Operation {
     if (op.status === "awaiting_approval" && op.expires_at && op.expires_at <= Date.now()) {
-      this.d.outbox.transition(op.id, "awaiting_approval", "expired", {
-        approval_token: null,
-        detail: "approval window passed",
-      });
+      if (
+        this.d.outbox.transition(op.id, "awaiting_approval", "expired", {
+          approval_token: null,
+          detail: "approval window passed",
+        })
+      )
+        this.auditOp("send_expired", this.d.outbox.get(op.id) as Operation);
       this.finishDraft(op.id);
       return this.d.outbox.get(op.id) as Operation;
     }

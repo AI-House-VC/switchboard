@@ -44,3 +44,8 @@ What this does and doesn't establish:
 | iMessage groups | Does `send … to chat id "<guid>"` reliably reach an existing group on macOS 26? | Not run yet. `imessage.group_send` stays off. |
 | WhatsApp `text` | Does the macOS desktop app honor `text` in `whatsapp://send?phone=…&text=…`? | Not run yet. |
 | Elicitation as approval | Can the model or "always allow" answer Claude Code's elicitation form? | Not tested; accepted as a known gap (DECISIONS.md). |
+
+Live acceptance runs (counts and statuses only):
+- 2026-11-06, LinkedIn, new 1:1 to the test colleague: `awaiting_approval` → `expired` after 10 minutes with no
+  approval; nothing sent. Confirms the expiry path on the real install. A send still needs re-running.
+- iMessage and WhatsApp live tests blocked by the Full Disk Access issue above.
