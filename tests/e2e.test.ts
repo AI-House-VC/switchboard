@@ -15,6 +15,7 @@ import { buildWorld, type World } from "./fixtures/world.ts";
 const ROOT = join(import.meta.dir, "..");
 let w: World;
 let daemon: Daemon;
+let umaskAfterListen = 0;
 let server: ReturnType<Daemon["listen"]>;
 let client: Client;
 let env: Record<string, string>;
@@ -53,7 +54,12 @@ beforeAll(async () => {
   });
   const p = paths(env);
   daemon = new Daemon(p, DEFAULT_CONFIG, () => {});
+  const mask = process.umask();
   server = daemon.listen();
+  // listen() must not leave a tight umask behind for start(): `allman listen` inherited 0177 and created
+  // git object folders allman itself couldn't open (found live, 2026-11-09).
+  umaskAfterListen = process.umask();
+  process.umask(mask);
   await new Promise((r) => server.once("listening", r));
   daemon.start();
   client = new Client({ name: "e2e", version: "0" });
@@ -238,6 +244,7 @@ describe("daemon + shim", () => {
     const p = paths(env);
     expect(statSync(p.indexDb).mode & 0o777).toBe(0o600);
     expect(statSync(p.socket).mode & 0o077).toBe(0);
+    expect(umaskAfterListen & 0o100).toBe(0);
     const audit = readFileSync(p.auditLog, "utf8");
     expect(audit).toContain('"tool":"search_messages"');
     expect(audit).toContain('"event":"client_connected"');

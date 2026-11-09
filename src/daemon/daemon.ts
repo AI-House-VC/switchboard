@@ -6,7 +6,7 @@
  * as this user can open the socket.
  */
 import type { Database } from "bun:sqlite";
-import { existsSync, type FSWatcher, mkdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, type FSWatcher, mkdirSync, rmSync, watch, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -352,8 +352,10 @@ export class Daemon implements Service {
     mkdirSync(this.p.appSupport, { recursive: true, mode: 0o700 });
     if (existsSync(this.p.socket)) rmSync(this.p.socket);
     const server = createServer((conn) => this.accept(conn));
-    const prevMask = process.umask(0o177); // socket created 0600
-    server.listen(this.p.socket, () => process.umask(prevMask));
+    // Not via process.umask: that is process-wide, and anything spawned before the listen callback
+    // (start() runs `allman listen` right after) inherits it. With 0177 git made object folders allman
+    // couldn't open (2026-11-09). The socket's 0700 parent covers the moment before the chmod.
+    server.listen(this.p.socket, () => chmodSync(this.p.socket, 0o600));
     return server;
   }
 
