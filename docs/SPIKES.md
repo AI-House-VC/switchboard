@@ -42,7 +42,7 @@ What this does and doesn't establish:
 | Spike | Question | Result |
 |---|---|---|
 | iMessage groups | Does `send … to chat id "<guid>"` reliably reach an existing group on macOS 26? | Not run yet. `imessage.group_send` stays off. |
-| WhatsApp `text` | Does the macOS desktop app honor `text` in `whatsapp://send?phone=…&text=…`? | Not run yet. |
+| WhatsApp `text` | Does the macOS desktop app honor `text` in `whatsapp://send?phone=…&text=…`? | Yes (2026-11-09, WhatsApp 26.43.77): the watcher found the exact approved text sent in a new 1:1. |
 | Elicitation as approval | Can the model or "always allow" answer Claude Code's elicitation form? | Not tested; accepted as a known gap (DECISIONS.md). |
 
 Live acceptance runs (counts and statuses only):
@@ -70,4 +70,9 @@ Live acceptance runs (counts and statuses only):
   1 message. The thread then appeared in the index.
 - 2026-11-09, LinkedIn, existing thread: `awaiting_approval` → approved on the page → `dispatching` →
   `sent` (messageUrn present, "accepted by LinkedIn"). **LinkedIn live send verified.**
-- iMessage and WhatsApp live tests blocked by the Full Disk Access issue above.
+- 2026-11-09: Full Disk Access works again for the current build (cause of the earlier denial still unknown).
+  WhatsApp desktop had been unlinked (ChatStorage.sqlite gone since 2026-11-06 22:11); Sri relinked it.
+- 2026-11-09, iMessage, existing 1:1: approved on the page → `sent` (new is_from_me row in chat.db with the
+  exact text; delivery not confirmed). **iMessage live send verified.**
+- 2026-11-09, WhatsApp, new 1:1 by phone: approved on the page → `awaiting_user_send` → Sri pressed Enter →
+  `sent` ("sent by you in WhatsApp", exact text matched). **WhatsApp live handoff verified.**
