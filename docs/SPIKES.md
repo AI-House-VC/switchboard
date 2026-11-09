@@ -62,4 +62,12 @@ Live acceptance runs (counts and statuses only):
   `~/.allman/.git/objects` were mode `drw-------` (created 2026-11-06 15:00–00:00, cause unknown; not this
   repo's code), so no allman commit has persisted since. `switchboard doctor` now flags it and prints the
   `chmod 755` fix. Changing the store's permissions is Sri's step.
+  Real cause (2026-11-09): `Daemon.listen()` set a process-wide `umask 0177` until the socket callback, and
+  `start()` spawned `allman listen` in between, so git inside allman made 0600 folders. Fixed (chmod the
+  socket instead; e2e asserts the umask). A third 2-year sync then completed: 570 conversations, no errors.
+- 2026-11-09: the colleague's conversation dates from Sept 2011 (one message), outside any 2-year sync, so
+  allman counted it as unread. `allman sync --from 2011-09-01 --to 2011-09-10`: 54 s, 1 conversation,
+  1 message. The thread then appeared in the index.
+- 2026-11-09, LinkedIn, existing thread: `awaiting_approval` → approved on the page → `dispatching` →
+  `sent` (messageUrn present, "accepted by LinkedIn"). **LinkedIn live send verified.**
 - iMessage and WhatsApp live tests blocked by the Full Disk Access issue above.
