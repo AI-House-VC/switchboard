@@ -189,3 +189,17 @@ describe("allman listener detection", () => {
     }
   });
 });
+
+test("doctor spots git object folders allman can't open", async () => {
+  const { mkdtempSync, mkdirSync, chmodSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { unopenableGitDirs } = await import("../src/cli/doctor.ts");
+  const store = mkdtempSync(join(tmpdir(), "sb-gitperm-"));
+  for (const d of ["ab", "cd", "pack"]) mkdirSync(join(store, ".git/objects", d), { recursive: true });
+  expect(unopenableGitDirs(store)).toEqual([]);
+  chmodSync(join(store, ".git/objects/ab"), 0o600);
+  expect(unopenableGitDirs(store).map((d) => d.slice(-2))).toEqual(["ab"]);
+  chmodSync(join(store, ".git/objects/ab"), 0o755);
+  expect(unopenableGitDirs(join(store, "missing"))).toEqual([]);
+});

@@ -57,4 +57,9 @@ Live acceptance runs (counts and statuses only):
   `allman sync <conversation>` only works for conversations already in the store. Fix: before asking for
   approval, a new-1:1 LinkedIn send runs `allman send --dry-run` and refuses with `not_synced` (or
   `existing_thread` when the index has it) if the conversation exists. Remedy: a wider `allman sync --from`.
+- 2026-11-07/09, two `allman sync --from 2y` runs (~22 min each, 570 conversations seen) both exited 1
+  at the git flush: "insufficient permission for adding an object". All 256 fan-out folders in
+  `~/.allman/.git/objects` were mode `drw-------` (created 2026-11-06 15:00–00:00, cause unknown; not this
+  repo's code), so no allman commit has persisted since. `switchboard doctor` now flags it and prints the
+  `chmod 755` fix. Changing the store's permissions is Sri's step.
 - iMessage and WhatsApp live tests blocked by the Full Disk Access issue above.

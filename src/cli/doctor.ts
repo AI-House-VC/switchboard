@@ -3,7 +3,8 @@
  * never message content.
  */
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { ALLMAN_SHA256_DARWIN_ARM64, ALLMAN_VERSION, findAllman } from "../adapters/linkedin/allman.ts";
 import { accountDir, readAuth } from "../adapters/linkedin/store.ts";
 import { whatsappFiles } from "../adapters/whatsapp/reader.ts";
@@ -12,6 +13,22 @@ import { LABEL, plistPath } from "./install.ts";
 
 type Level = "ok" | "warn" | "fail";
 const mark: Record<Level, string> = { ok: "✓", warn: "!", fail: "✗" };
+
+/**
+ * Folders in allman's git object store that can't be opened (no owner execute bit). Any one of them makes
+ * every allman commit fail with "insufficient permission for adding an object", so syncs and sends can't
+ * persist. Seen live 2026-11-09: all 256 fan-out folders were mode 0600; cause unknown.
+ */
+export function unopenableGitDirs(store: string): string[] {
+  const objects = join(store, ".git/objects");
+  if (!existsSync(objects)) return [];
+  return readdirSync(objects)
+    .map((d) => join(objects, d))
+    .filter((d) => {
+      const st = statSync(d);
+      return st.isDirectory() && (st.mode & 0o100) === 0;
+    });
+}
 
 export async function runDoctor(): Promise<number> {
   const p = paths();
@@ -126,6 +143,14 @@ export async function runDoctor(): Promise<number> {
       a.status === "authenticated" ? undefined : `Run: ${bin ?? "allman"} login --store ${p.allmanStore}`,
     );
   }
+
+  const badGit = unopenableGitDirs(p.allmanStore);
+  if (badGit.length)
+    say(
+      "fail",
+      `allman store: ${badGit.length} git object folder(s) can't be opened, so allman can't save syncs or sends`,
+      `find "${join(p.allmanStore, ".git/objects")}" -mindepth 1 -maxdepth 1 -type d ! -perm -u+x -exec chmod 755 {} +`,
+    );
 
   // Index permissions
   if (existsSync(p.indexDb)) {
