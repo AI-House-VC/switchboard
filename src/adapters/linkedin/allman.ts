@@ -177,6 +177,8 @@ export class ListenerKeeper {
  * Is another `allman listen` already running for this store (e.g. allman-mac's)? A listener started
  * without --store may be using this store too, so it counts; one on a different --store doesn't.
  */
+const LISTEN_CMD = /^(?:\S*\/(?:ba|z)?sh\s+)?\S*allman\S*\s+listen\b/;
+
 export function otherListenerRunning(store: string, ownPid?: number): boolean {
   const p = Bun.spawnSync(["ps", "-ax", "-o", "pid=,command="], { stdout: "pipe" });
   return p.stdout
@@ -187,7 +189,9 @@ export function otherListenerRunning(store: string, ownPid?: number): boolean {
       if (!m) return false;
       const pid = Number(m[1]);
       const cmd = m[2] ?? "";
-      if (pid === process.pid || pid === ownPid || !/allman\S*\s+listen\b/.test(cmd)) return false;
+      // The program itself must be allman (optionally run by a shell), not any command line that merely
+      // mentions "allman listen" (a grep for it made the daemon defer to nothing, 2026-11-09).
+      if (pid === process.pid || pid === ownPid || !LISTEN_CMD.test(cmd)) return false;
       return !cmd.includes("--store") || cmd.includes(`--store ${store}`);
     });
 }

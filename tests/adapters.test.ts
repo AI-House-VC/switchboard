@@ -184,6 +184,12 @@ describe("allman listener detection", () => {
     try {
       expect(otherListenerRunning(store)).toBe(true);
       expect(otherListenerRunning(`${store}-other`)).toBe(false);
+      // a command that only mentions it (e.g. a grep) doesn't count
+      const store2 = `${store}-mention`;
+      const grep = Bun.spawn(["/bin/sh", "-c", `sleep 2 # allman listen --store ${store2}`], { stdout: "ignore" });
+      await Bun.sleep(200);
+      expect(otherListenerRunning(store2)).toBe(false);
+      grep.kill();
     } finally {
       proc.kill();
     }
