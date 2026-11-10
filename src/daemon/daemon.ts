@@ -16,6 +16,7 @@ import { ingestIMessage } from "../adapters/imessage/reader.ts";
 import {
   type AllmanOpts,
   findAllman,
+  ListenerKeeper,
   ListenSupervisor,
   otherListenerRunning,
   runAllman,
@@ -68,7 +69,7 @@ export class Daemon implements Service {
   private lastManualSync = new Map<Channel, number>();
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private watcher: FSWatcher | null = null;
-  private listener: ListenSupervisor | null = null;
+  private listener: ListenerKeeper | null = null;
   private allman: AllmanOpts | null = null;
 
   constructor(
@@ -328,12 +329,14 @@ export class Daemon implements Service {
       auth = readAuth(dir).status;
     } catch {}
     if (this.allman && auth === "authenticated") {
-      if (otherListenerRunning(this.p.allmanStore)) {
-        this.log("another allman listen is running for this store; watching the store only");
-      } else {
-        this.listener = new ListenSupervisor(this.allman, nudge, this.log);
-        this.listener.start();
-      }
+      const opts = this.allman;
+      this.listener = new ListenerKeeper(
+        () => otherListenerRunning(this.p.allmanStore),
+        () => new ListenSupervisor(opts, nudge, this.log),
+        this.log,
+      );
+      this.listener.check();
+      this.timers.push(setInterval(() => this.listener?.check(), 60_000));
     }
   }
 

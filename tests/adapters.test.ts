@@ -188,6 +188,46 @@ describe("allman listener detection", () => {
       proc.kill();
     }
   });
+
+  test("defers to another listener, then takes over once it exits (found live, 2026-11-09)", async () => {
+    const { ListenerKeeper } = await import("../src/adapters/linkedin/allman.ts");
+    let other = true;
+    let made = 0;
+    const logs: string[] = [];
+    const k = new ListenerKeeper(
+      () => other,
+      () => {
+        made++;
+        let up = false;
+        return {
+          start: () => {
+            up = true;
+          },
+          stop: () => {
+            up = false;
+          },
+          get running() {
+            return up;
+          },
+        };
+      },
+      (m) => logs.push(m),
+    );
+    k.check();
+    k.check();
+    expect(made).toBe(0);
+    expect(k.running).toBe(false);
+    expect(logs.filter((l) => l.includes("watching the store only"))).toHaveLength(1);
+    other = false;
+    k.check();
+    expect(made).toBe(1);
+    expect(k.running).toBe(true);
+    other = true; // ours now counts as "another" from ps; it must not stop or duplicate
+    k.check();
+    expect(made).toBe(1);
+    k.stop();
+    expect(k.running).toBe(false);
+  });
 });
 
 test("doctor spots git object folders allman can't open", async () => {

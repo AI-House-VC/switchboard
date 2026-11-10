@@ -130,6 +130,49 @@ export class ListenSupervisor {
   }
 }
 
+interface Listener {
+  start(): void;
+  stop(): void;
+  readonly running: boolean;
+}
+
+/**
+ * Keeps one listener on the store: ours, unless another is already running (allman-mac's, or the
+ * previous daemon's child left behind when launchd killed it), in which case we defer and re-check;
+ * when that one exits we start ours. Checked once at startup only, LinkedIn went silent (2026-11-09).
+ */
+export class ListenerKeeper {
+  private own: Listener | null = null;
+  private deferring = false;
+
+  constructor(
+    private otherRunning: () => boolean,
+    private make: () => Listener,
+    private log: (msg: string) => void,
+  ) {}
+
+  get running(): boolean {
+    return this.own?.running ?? false;
+  }
+
+  check(): void {
+    if (this.own) return; // ours restarts itself (ListenSupervisor backoff)
+    if (this.otherRunning()) {
+      if (!this.deferring) this.log("another allman listen is running for this store; watching the store only");
+      this.deferring = true;
+      return;
+    }
+    if (this.deferring) this.log("the other allman listen has exited; starting ours");
+    this.deferring = false;
+    this.own = this.make();
+    this.own.start();
+  }
+
+  stop(): void {
+    this.own?.stop();
+  }
+}
+
 /**
  * Is another `allman listen` already running for this store (e.g. allman-mac's)? A listener started
  * without --store may be using this store too, so it counts; one on a different --store doesn't.
