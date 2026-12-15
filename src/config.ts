@@ -2,6 +2,7 @@
  * Filesystem locations. Every path can be redirected with SWITCHBOARD_HOME (tests, dev), and every
  * source database with its own env var, so fixtures never touch the real Mac's data.
  */
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +14,10 @@ export interface Paths {
   indexDb: string;
   /** Durable send state (operations, drafts). Never deleted by an index rebuild. */
   outboxDb: string;
+  /** Forwarding state (cursor, seq, queued batches). Durable like outbox.db, never touched by an index rebuild. */
+  forwardDb: string;
+  /** The app asks the daemon for a connection check or a run by writing this file. */
+  forwardRequest: string;
   socket: string;
   logsDir: string;
   auditLog: string;
@@ -32,6 +37,8 @@ export interface Paths {
   osascript: string;
   open: string;
   pbcopy: string;
+  /** macOS `security` tool, for the forwarding token in the login Keychain (tests point it at a fake). */
+  security: string;
 }
 
 export function paths(env: NodeJS.ProcessEnv = process.env): Paths {
@@ -42,6 +49,8 @@ export function paths(env: NodeJS.ProcessEnv = process.env): Paths {
     appSupport,
     indexDb: join(appSupport, "index.db"),
     outboxDb: join(appSupport, "outbox.db"),
+    forwardDb: join(appSupport, "forward.db"),
+    forwardRequest: join(appSupport, "forward-request.json"),
     // Unix socket paths are limited to ~104 bytes on macOS, so keep it short and outside long dirs.
     socket: env.SWITCHBOARD_SOCKET ?? join(appSupport, "sb.sock"),
     logsDir,
@@ -58,6 +67,7 @@ export function paths(env: NodeJS.ProcessEnv = process.env): Paths {
     osascript: env.SWITCHBOARD_OSASCRIPT ?? "/usr/bin/osascript",
     open: env.SWITCHBOARD_OPEN ?? "/usr/bin/open",
     pbcopy: env.SWITCHBOARD_PBCOPY ?? "/usr/bin/pbcopy",
+    security: env.SWITCHBOARD_SECURITY ?? "/usr/bin/security",
   };
 }
 
@@ -108,6 +118,25 @@ export interface Config {
    * Dispatch without a new prompt only for these thread ids, until expires_at, within max_per_day.
    */
   autonomous: { thread_ids: string[]; expires_at: string | null; max_per_day: number; config_ref: string | null };
+  /** Message forwarding (opt-in, off by default): new person-to-person messages POSTed to the owner's URL. */
+  forward: ForwardConfig;
+}
+
+/**
+ * Off unless `enabled`, a url, a token in the Keychain and at least one channel. The token is never here: it lives in
+ * the login Keychain (src/forward/keychain.ts). The daemon re-reads this section on every run, so the app's changes
+ * need no restart. Wire format: docs/forwarding.md.
+ */
+export interface ForwardConfig {
+  enabled: boolean;
+  /** The full endpoint URL, path included. https, or http to localhost for testing. */
+  url: string | null;
+  /** Which channels are forwarded. All off until the owner picks. */
+  channels: Record<MessagingChannel, boolean>;
+  /** The owner's own display name, sent as `from` on outgoing messages. */
+  owner_name: string | null;
+  /** On the first push, how far back to start, in days. */
+  backfill_days: number;
 }
 
 export type SendPolicy = "draft-only" | "confirm" | "autonomous";
@@ -117,6 +146,32 @@ export type MessagingChannel = "linkedin" | "imessage" | "whatsapp";
 export interface ClientConfig {
   send_policy: SendPolicy;
   approval?: "harness" | "mac_page";
+}
+
+export const DEFAULT_FORWARD: ForwardConfig = {
+  enabled: false,
+  url: null,
+  channels: { imessage: false, whatsapp: false, linkedin: false },
+  owner_name: null,
+  backfill_days: 14,
+};
+
+export function mergeForward(raw: Partial<ForwardConfig> | undefined): ForwardConfig {
+  return {
+    ...DEFAULT_FORWARD,
+    ...raw,
+    channels: { ...DEFAULT_FORWARD.channels, ...raw?.channels },
+  };
+}
+
+/** The forward section, read fresh from config.json (the daemon calls this on every run). */
+export function readForwardConfig(p: Paths): ForwardConfig {
+  try {
+    const raw = JSON.parse(readFileSync(p.configFile, "utf8")) as Partial<Config>;
+    return mergeForward(raw.forward);
+  } catch {
+    return mergeForward(undefined);
+  }
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -137,6 +192,7 @@ export const DEFAULT_CONFIG: Config = {
   approval_ttl_minutes: 10,
   outbox_body_retention_days: 30,
   autonomous: { thread_ids: [], expires_at: null, max_per_day: 0, config_ref: null },
+  forward: DEFAULT_FORWARD,
 };
 
 /** What install / Switchboard.app writes for a new user: nothing is read until they turn a channel on. */
@@ -158,6 +214,7 @@ export async function loadConfig(p: Paths): Promise<Config> {
     autonomous: { ...DEFAULT_CONFIG.autonomous, ...raw.autonomous },
     http: { ...DEFAULT_CONFIG.http, ...raw.http },
     channels: { ...DEFAULT_CONFIG.channels, ...raw.channels },
+    forward: mergeForward(raw.forward),
     clients: raw.clients ?? DEFAULT_CONFIG.clients,
   };
 }

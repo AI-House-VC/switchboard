@@ -27,6 +27,7 @@ struct RootView: View {
                 switch model.selection ?? .channels {
                 case .getStarted: GetStartedView()
                 case .channels: ChannelsView()
+                case .forwarding: ForwardingView()
                 case .setup: SetupView()
                 case .bots: BotsView()
                 }
@@ -41,7 +42,7 @@ struct RootView: View {
     }
 
     private var pages: [Page] {
-        (model.showGuide ? [.getStarted] : []) + [.channels, .setup, .bots]
+        (model.showGuide ? [.getStarted] : []) + [.channels, .setup, .bots, .forwarding]
     }
 }
 

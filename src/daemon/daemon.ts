@@ -12,6 +12,7 @@ import {
   existsSync,
   type FSWatcher,
   mkdirSync,
+  readFileSync,
   rmSync,
   watch,
   writeFileSync,
@@ -40,7 +41,11 @@ import {
   loadConfig,
   type MessagingChannel,
   type Paths,
+  readForwardConfig,
 } from "../config.ts";
+import { Forwarder, type ForwardStatus, RUN_INTERVAL_MS } from "../forward/forwarder.ts";
+import { KeychainTokenStore, type TokenStore } from "../forward/keychain.ts";
+import { ForwardStore, openForwardDb } from "../forward/store.ts";
 import { type Channel, openIndex } from "../index/db.ts";
 import { buildServer, type ChannelStatus, type Service } from "../mcp/tools.ts";
 import { type Operation, Outbox, openOutbox } from "../outbox/db.ts";
@@ -74,6 +79,9 @@ export interface DaemonOptions {
   imessageConfirm?: { confirmWindowMs: number; pollMs: number };
   watchPollMs?: number;
   maxCapWaitMs?: number;
+  /** Forwarding: replace fetch and the Keychain (tests). */
+  forwardFetch?: typeof fetch;
+  forwardTokens?: TokenStore;
 }
 
 export class Daemon implements Service {
@@ -82,6 +90,9 @@ export class Daemon implements Service {
   outbox: Outbox;
   send: SendService;
   approvals: ApprovalPage;
+  forwarder: Forwarder;
+  private forwardStore: ForwardStore;
+  private lastForwardRequest: { id: string; at: string; ok: boolean; result: string; message: string } | null = null;
   private state = new Map<Source, SourceState>();
   private lastManualSync = new Map<Channel, number>();
   private timers: Array<ReturnType<typeof setInterval>> = [];
@@ -118,6 +129,15 @@ export class Daemon implements Service {
       approvalUrl: (op) => this.approvals.url(op),
       watchPollMs: opts.watchPollMs,
       maxCapWaitMs: opts.maxCapWaitMs,
+    });
+    this.forwardStore = new ForwardStore(openForwardDb(p.forwardDb));
+    this.forwarder = new Forwarder({
+      index: this.index,
+      store: this.forwardStore,
+      tokens: opts.forwardTokens ?? new KeychainTokenStore(p.security),
+      config: () => readForwardConfig(p),
+      fetch: opts.forwardFetch,
+      log: this.log,
     });
     for (const s of ["linkedin", "imessage", "whatsapp", "contacts"] as Source[])
       this.state.set(s, { lastAt: null, last: null, problem: null, running: false });
@@ -170,6 +190,8 @@ export class Daemon implements Service {
             at: new Date().toISOString(),
             approval_port: this.approvals.port,
             channels: this.status(),
+            forward: this.forwardStatus(),
+            forward_request: this.lastForwardRequest,
           },
           null,
           2,
@@ -306,6 +328,49 @@ export class Daemon implements Service {
     return out;
   }
 
+  /** Forwarding status (never content, never the token); null only if it can't be read. */
+  forwardStatus(): ForwardStatus | null {
+    try {
+      return this.forwarder.status();
+    } catch {
+      return null;
+    }
+  }
+
+  /** One forwarding run; failures are logged, never thrown into the caller. */
+  runForward(o: { force?: boolean } = {}): Promise<unknown> {
+    return this.forwarder
+      .run(o)
+      .catch((e) => this.log(`forward failed: ${(e as Error).name}: ${String((e as Error).message).slice(0, 120)}`))
+      .finally(() => this.writeStatusFile());
+  }
+
+  /**
+   * Switchboard.app (through `switchboard forward check|run`) asks for a connection check or an immediate run by
+   * writing forward-request.json; the answer lands in status.json as forward_request. Only this process forwards,
+   * so seqs never cross between processes.
+   */
+  async handleForwardRequest(): Promise<void> {
+    if (!existsSync(this.p.forwardRequest)) return;
+    let req: { id?: unknown; action?: unknown } = {};
+    try {
+      req = JSON.parse(readFileSync(this.p.forwardRequest, "utf8"));
+    } catch {}
+    rmSync(this.p.forwardRequest, { force: true });
+    const id = typeof req.id === "string" ? req.id.slice(0, 64) : "";
+    let answer: { ok: boolean; result: string; message: string };
+    if (req.action === "check") {
+      answer = await this.forwarder.check().catch(() => ({ ok: false, result: "error", message: "The check failed." }));
+    } else if (req.action === "run") {
+      const r = await this.forwarder.run({ force: true }).catch(() => null);
+      answer = r
+        ? { ok: r.state === "ok", result: r.state, message: `${r.sent} message(s) sent.` }
+        : { ok: false, result: "error", message: "The run failed." };
+    } else answer = { ok: false, result: "error", message: "Unknown request." };
+    this.lastForwardRequest = { id, at: new Date().toISOString(), ...answer };
+    this.writeStatusFile();
+  }
+
   async syncNow(channel: Channel): Promise<{ ok: boolean; message: string; counts?: Record<string, number> }> {
     const last = this.lastManualSync.get(channel) ?? 0;
     const wait = 60_000 - (Date.now() - last);
@@ -317,6 +382,7 @@ export class Daemon implements Service {
       if (r.code !== 0) return { ok: false, message: `allman sync failed (exit ${r.code}): ${r.stderr.slice(-300)}` };
     }
     const counts = this.ingest(channel);
+    if (counts) void this.runForward();
     const problem = this.state.get(channel)?.problem;
     return counts
       ? { ok: true, message: "Ingested.", counts }
@@ -351,6 +417,11 @@ export class Daemon implements Service {
     // Fallback in case FSEvents misses a write.
     this.timers.push(setInterval(() => this.ingest("linkedin"), 60_000));
     this.startLinkedInWatch();
+    // Forwarding (off unless the owner turned it on): shortly after start, then every 15 minutes, plus the app's
+    // requests (checked every 2 seconds; a missing file costs one stat).
+    this.timers.push(setTimeout(() => void this.runForward(), 10_000) as unknown as ReturnType<typeof setInterval>);
+    this.timers.push(setInterval(() => void this.runForward(), RUN_INTERVAL_MS));
+    this.timers.push(setInterval(() => void this.handleForwardRequest(), 2_000));
   }
 
   private startLinkedInWatch(): void {
@@ -395,6 +466,7 @@ export class Daemon implements Service {
     this.send.stop();
     this.approvals.stop();
     this.outbox.db.close();
+    this.forwardStore.db.close();
     this.index.close();
   }
 

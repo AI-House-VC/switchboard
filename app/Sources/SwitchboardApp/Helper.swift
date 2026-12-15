@@ -49,7 +49,8 @@ enum Runner {
     /// Written once on the reader thread, read after `group.wait()`.
     private final class DataBox: @unchecked Sendable { var data = Data() }
 
-    static func run(_ exe: String, _ args: [String], box: Box? = nil) async throws -> CommandResult {
+    /// `input` is written to the helper's stdin (the forwarding token: never an argument other processes could see).
+    static func run(_ exe: String, _ args: [String], box: Box? = nil, input: Data? = nil) async throws -> CommandResult {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
@@ -58,10 +59,15 @@ enum Runner {
                 let out = Pipe(), err = Pipe()
                 p.standardOutput = out
                 p.standardError = err
-                p.standardInput = FileHandle.nullDevice
+                let inPipe = input.map { _ in Pipe() }
+                p.standardInput = inPipe ?? FileHandle.nullDevice
                 do { try p.run() } catch {
                     cont.resume(throwing: CommandError.launch(exe, error.localizedDescription))
                     return
+                }
+                if let inPipe, let input {
+                    inPipe.fileHandleForWriting.write(input)
+                    try? inPipe.fileHandleForWriting.close()
                 }
                 box?.process = p
                 let errBox = DataBox()
@@ -111,10 +117,60 @@ enum Switchboard {
         return ConfigFile.modes(from: raw)
     }
 
+    // MARK: Forwarding
+
+    /// `switchboard forward <args>`. Its errors are its own sentences (no message text, no token), so they're shown.
+    private static func forward(_ args: [String], input: Data? = nil) async throws -> CommandResult {
+        let r = try await Runner.run(Paths.switchboard, ["forward"] + args, input: input)
+        if r.status == 2 {
+            throw ForwardFailure(message: r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return r
+    }
+
+    private static func view(_ r: CommandResult) throws -> ForwardView {
+        guard r.ok, let data = r.stdout.data(using: .utf8),
+              let v = try? JSONDecoder().decode(ForwardView.self, from: data)
+        else { throw ForwardFailure(message: "") }
+        return v
+    }
+
+    static func forwardShow() async throws -> ForwardView { try view(try await forward(["show"])) }
+
+    /// Saves the URL, the chosen channels and, when given, the token (through stdin).
+    static func forwardSet(url: String? = nil, channels: [Channel]? = nil, token: String? = nil) async throws -> ForwardView {
+        var args = ["set"]
+        if let url { args += ["--url", url] }
+        if let channels { args += ["--channels", channels.isEmpty ? "none" : channels.map(\.rawValue).joined(separator: ",")] }
+        if token != nil { args.append("--token-stdin") }
+        return try view(try await forward(args, input: token.map { Data(($0 + "\n").utf8) }))
+    }
+
+    /// On only after the owner confirmed the disclosure in the app.
+    static func forwardSwitch(_ on: Bool) async throws -> ForwardView {
+        try view(try await forward(on ? ["on", "--yes"] : ["off"]))
+    }
+
+    static func forwardClear() async throws -> ForwardView { try view(try await forward(["clear"])) }
+
+    /// `check` or `run`: the service answers; exit 1 is a "no" with its reason, not a failure.
+    static func forwardAsk(_ action: String) async throws -> ForwardAnswer {
+        let r = try await forward([action])
+        guard let data = r.stdout.data(using: .utf8), let a = try? JSONDecoder().decode(ForwardAnswer.self, from: data)
+        else { throw ForwardFailure(message: "") }
+        return a
+    }
+
     static func doctor() async throws -> String {
         let r = try await Runner.run(Paths.switchboard, ["doctor"])
         return r.stdout + (r.stderr.isEmpty ? "" : "\n" + r.stderr)
     }
+}
+
+/// `switchboard forward` refused a setting; its message says why (it never holds message text or the token).
+struct ForwardFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message.isEmpty ? "Switchboard couldn't change forwarding." : message }
 }
 
 /// A helper exited non-zero. stderr is never shown: allman's can hold message text.

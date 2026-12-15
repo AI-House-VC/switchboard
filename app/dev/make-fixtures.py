@@ -37,9 +37,30 @@ scenarios = {
         ch("linkedin", enabled=False, auth="no account", problems=[OFF]),
         ch("imessage", at=300, mode="read"), ch("whatsapp", problems=[OFF]), ch("contacts", at=300)]),
 }
+# Forwarding per scenario: settings for config.json, the service's status, whether a token is "saved".
+def fw_status(state, ack=0, sent=None, queued=0):
+    return {"enabled": state != "off", "state": state, "host": "forward.example.com", "channels": ["imessage", "whatsapp"],
+            "last_push_at": iso(sent) if sent is not None else None, "last_success_at": iso(sent) if sent is not None else None,
+            "last_ack": ack, "last_seq": ack, "queued_batches": 1 if queued else 0, "queued_messages": queued,
+            "dropped_messages": 0, "next_attempt_at": None, "last_result": "ok" if sent is not None else None,
+            "last_check": {"at": iso(40), "result": "ok", "message": "Connected. The server accepted the token."},
+            "problems": []}
+FW_CFG = {"enabled": True, "url": "https://forward.example.com/hooks/messages",
+          "channels": {"imessage": True, "whatsapp": True, "linkedin": False}, "owner_name": "Owner Example", "backfill_days": 14}
+forwarding = {
+    "configured": (FW_CFG, fw_status("ok", ack=42, sent=6), True),
+    "error": (FW_CFG, {**fw_status("reconnect", ack=7, sent=900, queued=18),
+                       "problems": ["The server refused the token: enter a new one in Switchboard → Forwarding to reconnect."]}, True),
+}
+
 for name, (modes, pid, channels) in scenarios.items():
     d = os.path.join(out, name, "app"); os.makedirs(d, exist_ok=True)
-    json.dump({"backfill_days": 30, "channels": modes}, open(os.path.join(d, "config.json"), "w"), indent=2)
-    json.dump({"pid": pid, "at": iso(0), "approval_port": 48123, "channels": channels},
+    fw_cfg, fw, token = forwarding.get(name, (None, None, False))
+    cfg = {"backfill_days": 30, "channels": modes, **({"forward": fw_cfg} if fw_cfg else {})}
+    json.dump(cfg, open(os.path.join(d, "config.json"), "w"), indent=2)
+    json.dump({"pid": pid, "at": iso(0), "approval_port": 48123, "channels": channels, "forward": fw},
               open(os.path.join(d, "status.json"), "w"), indent=2)
+    flag = os.path.join(d, "fake-token")
+    if token: open(flag, "w").close()
+    elif os.path.exists(flag): os.remove(flag)
 print("fixtures in", out)

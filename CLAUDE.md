@@ -14,6 +14,7 @@ iMessage and WhatsApp conversations. How it works and why: `docs/DESIGN.md`. Ter
 - `./scripts/fetch-allman.sh`: download the pinned allman into `vendor/` and verify the sha256 pin.
 - `./scripts/make-dev-cert.sh`: one-time, creates the local code-signing identity so FDA survives rebuilds.
 - `dist/switchboard install | doctor | daemon | mcp --client <label>`.
+- `dist/switchboard forward set|on|off|clear|check|run|show|status`: opt-in forwarding (Switchboard.app's Forwarding page).
 
 ## Rules
 - **Never open a live Apple/WhatsApp database.** Read only from temp copies (`withTempCopies`).
@@ -30,6 +31,9 @@ iMessage and WhatsApp conversations. How it works and why: `docs/DESIGN.md`. Ter
 - Sending: one policy-checked path, `SendService.send` → `approve` → `dispatch` (`src/send/service.ts`);
   `send_draft` wraps it. Only `dispatch` moves an operation to `dispatching`, once. Never add a retry.
   Default profile `strict` refuses `autonomous`; only `profile: "allow-autonomous"` enables it.
+- **Forwarding** (`docs/forwarding.md` is the contract; keep it in step): token only in the Keychain
+  (`SWITCHBOARD_SECURITY` → `scripts/fake-security.ts` in tests), only the daemon sends, one request in flight, a batch
+  keeps its seq until acked. Tests use a loopback fake server, never a real one.
 - **Tests never reach Messages, WhatsApp or LinkedIn.** Point SWITCHBOARD_OSASCRIPT/OPEN/PBCOPY at the
   `scripts/fake-*` doubles. A live send needs the owner's yes to the exact text, every time.
 - Text and recipients go to allman/osascript/open as argv elements only (`--` before allman positionals,
@@ -40,6 +44,6 @@ iMessage and WhatsApp conversations. How it works and why: `docs/DESIGN.md`. Ter
 ## Layout
 `src/adapters/{linkedin,imessage,whatsapp,contacts}` readers · `src/index` schema + queries ·
 `src/mcp` tools + stdio shim · `src/outbox` outbox.db · `src/send` resolve, dispatchers, service, approval page ·
-`src/daemon` switchboardd · `src/cli` install/doctor/app commands · `app/` SwiftUI Switchboard.app ·
+`src/forward` opt-in forwarding (collect, forward.db, forwarder) · `src/daemon` switchboardd · `src/cli` install/doctor/app commands · `app/` SwiftUI Switchboard.app ·
 `scripts/app` bundle template ·
 `tests/fixtures` synthetic world builders.
