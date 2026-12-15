@@ -3,7 +3,7 @@ import Observation
 import ServiceManagement
 
 enum Page: String, Hashable, CaseIterable, Identifiable {
-    case getStarted, channels, setup, bots
+    case getStarted, channels, forwarding, setup, bots
     var id: String { rawValue }
 }
 
@@ -43,6 +43,13 @@ final class AppModel {
     private(set) var registeringClaude = false
     private(set) var signingIn = false
     private(set) var setupFinished = false
+    // Forwarding (the settings live in config.json, the token in the Keychain; both changed through the helper).
+    private(set) var forward = ForwardSettings()
+    private(set) var forwardTokenSaved = false
+    private(set) var forwardLoaded = false
+    private(set) var forwardBusy: String? // what's running: "save" | "check" | "switch" | "run" | "clear"
+    private(set) var forwardAnswer: ForwardAnswer?
+
     var pending: PendingChange?
     var alert: AppAlert?
     var selection: Page? = .channels
@@ -119,6 +126,7 @@ final class AppModel {
                 || (needsFullDiskAccess && (modes[.imessage] != .off || modes[.whatsapp] != .off))
                 || (modes[.linkedin] != .off && !linkedInSignedIn))
         case .bots: claudeCode == "failed" || claudeDesktop == "failed"
+        case .forwarding: forwardNeedsAttention
         }
     }
 
@@ -217,6 +225,94 @@ final class AppModel {
                 alert = AppAlert(title: "\(c.name) wasn't changed", message: describe(error))
             }
         }
+    }
+
+    // MARK: Forwarding
+
+    var forwardStatus: ForwardStatus? { status?.forward }
+
+    /// Reconnect, a missing token or a failing server: the owner should look.
+    var forwardNeedsAttention: Bool {
+        guard forward.enabled, let s = forwardStatus else { return false }
+        return ["reconnect", "no_token", "retrying"].contains(s.state)
+    }
+
+    var forwardCanTurnOn: Bool { forward.url != nil && forwardTokenSaved && !forward.chosen.isEmpty }
+
+    func loadForward() {
+        Task {
+            do { applyForward(try await Switchboard.forwardShow()) } catch {}
+        }
+    }
+
+    private func applyForward(_ v: ForwardView) {
+        forward = v.forward
+        forwardTokenSaved = v.token_saved
+        forwardLoaded = true
+    }
+
+    private func forwardTask(_ what: String, _ fail: String, _ body: @escaping () async throws -> Void) {
+        guard forwardBusy == nil else { return }
+        forwardBusy = what
+        Task {
+            defer { forwardBusy = nil; refresh() }
+            do { try await body() } catch { alert = AppAlert(title: fail, message: describe(error)) }
+        }
+    }
+
+    /// Saves the URL and, when one was typed, the token. Blank token: keep the saved one.
+    func saveForwardServer(url: String, token: String) {
+        forwardTask("save", "Forwarding settings weren't saved") {
+            let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.applyForward(try await Switchboard.forwardSet(url: url, token: t.isEmpty ? nil : t))
+            self.forwardAnswer = nil
+        }
+    }
+
+    /// The view confirms adding a channel while forwarding is on before calling this.
+    func setForwardChannel(_ c: Channel, _ on: Bool) {
+        var chosen = Set(forward.chosen)
+        if on { chosen.insert(c) } else { chosen.remove(c) }
+        let list = Channel.forwardOrder.filter(chosen.contains)
+        forwardTask("save", "\(c.name) wasn't changed") {
+            self.applyForward(try await Switchboard.forwardSet(channels: list))
+        }
+    }
+
+    /// The view shows the disclosure and gets a yes before calling this with `true`.
+    func switchForward(_ on: Bool) {
+        forwardTask("switch", on ? "Forwarding didn't turn on" : "Forwarding didn't turn off") {
+            self.applyForward(try await Switchboard.forwardSwitch(on))
+        }
+    }
+
+    func checkForward() {
+        forwardTask("check", "The connection wasn't checked") {
+            self.forwardAnswer = try await Switchboard.forwardAsk("check")
+        }
+    }
+
+    func sendForwardNow() {
+        forwardTask("run", "Forwarding didn't run") {
+            self.forwardAnswer = try await Switchboard.forwardAsk("run")
+        }
+    }
+
+    func clearForward() {
+        forwardTask("clear", "Forwarding settings weren't removed") {
+            self.applyForward(try await Switchboard.forwardClear())
+            self.forwardAnswer = nil
+        }
+    }
+
+    /// What the owner agrees to before forwarding starts (the helper's `forward on` says the same).
+    func forwardDisclosure(adding: Channel? = nil) -> String {
+        let list = (adding.map { [$0] } ?? forward.chosen).map(\.name)
+        let names = ListFormatter.localizedString(byJoining: list)
+        let host = forward.host ?? "the server"
+        return "Switchboard will send the text of new messages from \(names) to \(host), with the names and handles of the people in each chat. "
+            + "Only chats with people are sent: automated senders, no-reply addresses and unknown numbers you've never answered stay on this Mac. "
+            + "Whoever runs that server can read what it receives."
     }
 
     // MARK: Setup actions

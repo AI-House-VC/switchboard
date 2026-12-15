@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import pkg from "../../package.json" with { type: "json" };
 import { type AuditLog, redactArgs } from "../audit.ts";
+import type { ForwardStatus } from "../forward/forwarder.ts";
 import type { Channel } from "../index/db.ts";
 import { findPerson, listThreads, needsReply, readThread, searchMessages } from "../index/queries.ts";
 import type { SendRequest } from "../send/resolve.ts";
@@ -34,6 +35,8 @@ export interface Service {
   audit: AuditLog;
   send: SendService;
   status(): ChannelStatus[];
+  /** Message forwarding status; absent when the service has no forwarder. */
+  forwardStatus?(): ForwardStatus | null;
   syncNow(channel: Channel): Promise<{ ok: boolean; message: string; counts?: Record<string, number> }>;
 }
 
@@ -108,7 +111,7 @@ export function buildServer(svc: Service, client: { label: string; elicitation?:
     "channel_status",
     {
       description:
-        "Per channel: mode set by the user in Switchboard.app (off, read, read_write), enabled, connected, auth health, last ingest, permission problems, listener state. Only read_write channels can send.",
+        "Per channel: mode set by the user in Switchboard.app (off, read, read_write), enabled, connected, auth health, last ingest, permission problems, listener state. Only read_write channels can send. forward: the owner's opt-in message forwarding to a URL they chose (state, last push, last ack, queue, problems such as reconnect).",
       inputSchema: {},
       annotations: ro,
     },
@@ -116,6 +119,7 @@ export function buildServer(svc: Service, client: { label: string; elicitation?:
       client: client.label,
       channels: svc.status(),
       send: svc.send.sendStatus(client.label),
+      forward: svc.forwardStatus?.() ?? null,
     })),
   );
 

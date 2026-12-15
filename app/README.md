@@ -16,7 +16,7 @@ The executable product is **`Switchboard`**; the bundle puts it at `Contents/Mac
 
 | Path | Used for |
 |---|---|
-| `Contents/Helpers/switchboard` | `app-setup` (every launch), `set-channel`, `doctor`, the OpenMausBot setup block |
+| `Contents/Helpers/switchboard` | `app-setup` (every launch), `set-channel`, `forward …` (Forwarding page), `doctor`, the OpenMausBot setup block |
 | `Contents/Helpers/allman` | `allman login --store ~/.allman` (LinkedIn sign-in) |
 
 The app runs `switchboard daemon` as its own child (`ServiceRunner.swift`, copied from `scripts/app/`), so the
@@ -24,7 +24,8 @@ one Full Disk Access grant to Switchboard.app covers it. Launch: retire the old 
 start the service; first run turns on Open at Login (`SMAppService.mainApp`). After `set-channel` the service
 restarts. Quitting the app (confirmed) stops the service.
 It reads `~/Library/Application Support/Switchboard/{status.json,config.json}` (every 3 s while the window
-is open, every 15 s otherwise). It makes no network calls and never shows message text.
+is open, every 15 s otherwise). It makes no network calls (forwarding is done by the service) and never shows
+message text.
 
 ## Development
 

@@ -43,6 +43,10 @@ struct StatusFile: Decodable, Sendable {
     let at: Date
     let approval_port: Int?
     let channels: [ChannelStatus]
+    /// Message forwarding, when the service reports it.
+    let forward: ForwardStatus?
+    /// The answer to the app's last forwarding request (check or run).
+    let forward_request: ForwardAnswer?
 
     func channel(_ c: Channel) -> ChannelStatus? { channels.first { $0.channel == c.rawValue } }
 
@@ -63,6 +67,60 @@ struct StatusFile: Decodable, Sendable {
 
     /// The daemon process is alive (EPERM still means it exists).
     var processAlive: Bool { kill(pid, 0) == 0 || errno == EPERM }
+}
+
+// MARK: - Forwarding
+
+/// The service's view of message forwarding. Counts, dates and its own sentences only; never message text.
+struct ForwardStatus: Decodable, Sendable, Equatable {
+    struct Check: Decodable, Sendable, Equatable {
+        let at: Date
+        let result: String
+        let message: String
+    }
+
+    let enabled: Bool
+    /// off | no_token | idle | ok | paused | retrying | reconnect
+    let state: String
+    let host: String?
+    let last_push_at: Date?
+    let last_success_at: Date?
+    let last_ack: Int
+    let queued_messages: Int
+    let dropped_messages: Int
+    let next_attempt_at: Date?
+    let last_check: Check?
+    let problems: [String]
+}
+
+struct ForwardAnswer: Decodable, Sendable, Equatable {
+    let id: String?
+    let ok: Bool
+    let result: String
+    let message: String
+}
+
+/// The `forward` section of config.json, as `switchboard forward show` prints it.
+struct ForwardSettings: Decodable, Sendable, Equatable {
+    var enabled = false
+    var url: String?
+    var channels: [String: Bool] = [:]
+    var owner_name: String?
+    var backfill_days = 14
+
+    func on(_ c: Channel) -> Bool { channels[c.rawValue] ?? false }
+    var chosen: [Channel] { Channel.forwardOrder.filter(on) }
+    var host: String? { url.flatMap { URL(string: $0)?.host() } }
+}
+
+struct ForwardView: Decodable, Sendable {
+    let forward: ForwardSettings
+    let token_saved: Bool
+}
+
+extension Channel {
+    /// The order the Forwarding page lists channels in.
+    static let forwardOrder: [Channel] = [.imessage, .whatsapp, .linkedin]
 }
 
 // MARK: - config.json

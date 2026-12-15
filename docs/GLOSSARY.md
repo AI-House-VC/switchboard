@@ -35,4 +35,7 @@ Terms as used in code and docs. If code and this file disagree, flag it.
 | **unconfirmed** | Dispatch outcome unknown (timeout, crash, no sent row). Never retried. |
 | **handoff** | WhatsApp prefill: Switchboard opens the chat with the text; the human presses Enter. Groups get **Copy & Open**. Never reported as an automated send. |
 | **draft** | Optional saved text for later. `send_draft` uses the same path as `send_message`; editing a draft cancels its waiting approval. |
+| **forwarding** | Opt-in: new person-to-person messages from the chosen channels POSTed to the owner's URL, in the Switchboard forward protocol v1 (`docs/forwarding.md`). State in `forward.db`. |
+| **forwarding token** | Opaque bearer token the owner's server issues. Kept in the login Keychain, never in config, status or logs. |
+| **seq / ack** | Each forwarded batch has an increasing seq; the server's ack is the highest seq it has stored. A batch is resent with the same seq until acked. |
 | **relay** | `switchboard relay`: an always-on stand-in on the bot host. Answers the handshake and tool list itself, passes calls to the Mac, says "offline" when the Mac sleeps. |

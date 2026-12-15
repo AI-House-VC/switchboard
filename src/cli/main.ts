@@ -7,6 +7,7 @@ import { runShim } from "../mcp/shim.ts";
 import { runRelay } from "../relay/main.ts";
 import { appSetup, setChannel } from "./app.ts";
 import { runDoctor } from "./doctor.ts";
+import { runForwardCli } from "./forward.ts";
 import { runInstall } from "./install.ts";
 import { linkedinLogin } from "./linkedin-login.ts";
 
@@ -18,6 +19,7 @@ const USAGE = `switchboard <command>
   install [--no-claude]      install binaries + LaunchAgent, register Claude Code
   set-channel <channel> <mode>  (Switchboard.app) linkedin|imessage|whatsapp  off|read|read_write
   relay --upstream <url>     always-on stand-in on a bot host, for a Mac that sleeps (see relay --help)
+  forward <set|on|off|check|run|clear|status>  (Switchboard.app) message forwarding to a URL; see forward --help
   linkedin-login             sign in to LinkedIn (allman login, using an installed browser)
   app-setup                  (Switchboard.app) config, retire the old CLI agent, register Claude Code
   --version                  print the version
@@ -55,6 +57,8 @@ async function main(argv: string[]): Promise<number> {
         console.error((e as Error).message);
         return 2;
       }
+    case "forward":
+      return runForwardCli(paths(), rest);
     case "linkedin-login":
       return linkedinLogin(paths());
     case "app-setup":

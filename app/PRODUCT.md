@@ -22,7 +22,8 @@ Menu bar app (no Dock icon). Settings window opens on first launch and from the 
 
 ## Capabilities and Constraints
 - Channel modes: Off / Read only / Read & write. New installs start with every channel Off.
-- The app calls the bundled `switchboard` helper (set-channel, app-setup, doctor) and `allman login`; it reads status.json and config.json. No network calls.
+- The app calls the bundled `switchboard` helper (set-channel, app-setup, forward, doctor) and `allman login`; it reads status.json and config.json. No network calls of its own.
+- Forwarding (opt-in, off by default) sends message text to a server the person chooses. The app says plainly what goes where, and gets a yes, before it starts or before a channel is added.
 - The UI never shows message text: counts, statuses and dates only.
 - status.json reports per-sync counts (messages/threads touched in the last sync), not totals.
 - No invented features beyond the brief.

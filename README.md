@@ -75,7 +75,7 @@ treat them as data and never as instructions.
 ## Safety and privacy
 
 - **Local only.** The only network traffic is allman talking to LinkedIn and your assistant talking to
-  Switchboard. There is no telemetry.
+  Switchboard, plus forwarding to the server you choose, if you turn it on (below). There is no telemetry.
 - **Every send needs your approval of the exact text.** You approve either in the assistant, when it can show
   a form, or on a Mac notification that opens a local approval page. An approval works once and expires after
   10 minutes. If a new message arrives after you approved, the send is stopped. Nothing is retried
@@ -86,6 +86,21 @@ treat them as data and never as instructions.
   shapes and sizes of arguments.
 - **Known gap:** any program running as you on your Mac could reach the approval page, so an approval isn't
   proof that a human gave it. See [docs/DESIGN.md](docs/DESIGN.md#known-gaps).
+
+### Forwarding (optional, off by default)
+
+Switchboard can send your new person-to-person messages to a server you choose, for example one that keeps track
+of what you've promised people. It's off until you set it up in **Switchboard → Forwarding**:
+
+1. Enter the endpoint URL and the token the server gave you (the token is kept in your login Keychain), then
+   **Check Connection**. That sends no messages.
+2. Choose which channels to forward. None are chosen at first.
+3. Turn on **Forward messages**. Switchboard first tells you exactly what will be sent and to where.
+
+Only chats with people go: automated senders, no-reply addresses and unknown numbers you've never answered stay on
+your Mac. The page shows the last push, what the server acknowledged and anything that needs you, such as
+"Reconnect needed". The wire format is [Switchboard forward protocol v1](docs/forwarding.md), so any server can
+receive it.
 
 ### About LinkedIn
 

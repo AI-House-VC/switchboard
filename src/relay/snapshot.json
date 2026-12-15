@@ -4,7 +4,7 @@
   "tools": [
     {
       "name": "channel_status",
-      "description": "Per channel: mode set by the user in Switchboard.app (off, read, read_write), enabled, connected, auth health, last ingest, permission problems, listener state. Only read_write channels can send.",
+      "description": "Per channel: mode set by the user in Switchboard.app (off, read, read_write), enabled, connected, auth health, last ingest, permission problems, listener state. Only read_write channels can send. forward: the owner's opt-in message forwarding to a URL they chose (state, last push, last ack, queue, problems such as reconnect).",
       "inputSchema": {
         "type": "object",
         "properties": {},

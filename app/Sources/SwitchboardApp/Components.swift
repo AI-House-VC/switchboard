@@ -42,6 +42,7 @@ extension Page {
         switch self {
         case .getStarted: "Get Started"
         case .channels: "Channels"
+        case .forwarding: "Forwarding"
         case .setup: "Setup"
         case .bots: "Connect Your Bots"
         }
@@ -51,6 +52,7 @@ extension Page {
         switch self {
         case .getStarted: "hand.wave.fill"
         case .channels: "switch.2"
+        case .forwarding: "paperplane.fill"
         case .setup: "gearshape.fill"
         case .bots: "point.3.connected.trianglepath.dotted"
         }
@@ -60,6 +62,7 @@ extension Page {
         switch self {
         case .getStarted: .teal
         case .channels: .blue
+        case .forwarding: .cyan
         case .setup: .gray
         case .bots: .indigo
         }

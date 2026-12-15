@@ -10,6 +10,7 @@ import { ALLMAN_VERSION, allmanTrusted, findAllman } from "../adapters/linkedin/
 import { accountDir, readAuth } from "../adapters/linkedin/store.ts";
 import { whatsappFiles } from "../adapters/whatsapp/reader.ts";
 import { paths } from "../config.ts";
+import type { ForwardStatus } from "../forward/forwarder.ts";
 import { findClaudeCli } from "./app.ts";
 import { LABEL, plistPath } from "./install.ts";
 
@@ -57,6 +58,23 @@ export function channelLine(c: {
     level,
     what: `  ${c.channel}: ${state}, auth=${c.auth}, last ingest: ${counts}${c.listener_running ? ", listener running" : ""}`,
     fix: c.problems.join(" | ") || undefined,
+  };
+}
+
+/** The forwarding line: nothing while it's off, which is the default. */
+export function forwardLine(d: ForwardStatus | null): Line | null {
+  if (!d || d.state === "off") return null;
+  const level: Level =
+    d.state === "reconnect" || d.state === "no_token"
+      ? "fail"
+      : (d.state === "ok" || d.state === "idle") && !d.problems.length
+        ? "ok"
+        : "warn";
+  const queue = d.queued_messages ? `, ${d.queued_messages} messages queued` : "";
+  return {
+    level,
+    what: `  forwarding: ${d.state} (${d.host ?? "no host"}), last push ${d.last_push_at ?? "never"}, last ack ${d.last_ack}${queue}`,
+    fix: d.problems.join(" | ") || undefined,
   };
 }
 
@@ -158,12 +176,15 @@ export async function runDoctor(): Promise<number> {
         listener_running?: boolean;
         mode?: string;
       }>;
+      forward?: ForwardStatus | null;
     };
     console.log(`  daemon status as of ${s.at}:`);
     for (const c of s.channels) {
       const l = channelLine(c);
       say(l.level, l.what, l.fix);
     }
+    const dl = forwardLine(s.forward ?? null);
+    if (dl) say(dl.level, dl.what, dl.fix);
   } else {
     say("warn", "No daemon status yet", "Start the daemon, or wait a few seconds after it starts.");
   }

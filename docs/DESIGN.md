@@ -114,9 +114,40 @@ at the start of every turn, and one that doesn't answer stops the turn, even whe
 It is plain Node (`scripts/build-relay.sh` → `dist/switchboard-relay.mjs`), so it runs on the Node a bot host
 already ships. The bot host's `switchboard` server points at `http://127.0.0.1:47822/mcp`, keeping its header.
 
+## Forwarding (optional)
+
+Off by default. The owner sets it up in Switchboard → Forwarding: the endpoint URL (https, or http to localhost), a
+token, which channels, then a switch that first shows what will be sent and to where. The app does this through
+`switchboard forward set|on|off|clear|check|run|show`. The token goes into the login Keychain through `security -i`
+on stdin, hex-encoded (never argv, never config.json); config.json holds `forward.enabled`, `url`, `channels`,
+`owner_name` and `backfill_days`. The daemon re-reads that section on every run, so nothing needs a restart. The wire
+format is [docs/forwarding.md](forwarding.md).
+
+- **What goes** (`src/forward/collect.ts`): text messages with a body from the chosen channels, from 1:1s with people
+  and from groups. Dropped: phone-channel short-code and alphanumeric senders (the `needs_reply` rule), no-reply
+  addresses, and phone-channel 1:1s from senders not in Contacts whom the owner never answered.
+- **When**: 10 seconds after the daemon starts, every 15 minutes, after `sync_now`, and when the app asks (turning it
+  on, Send Now). One run sends at most 25 batches of at most 200 messages and 3.5 MB each.
+- **One forwarder.** Only the daemon sends. The app's Check Connection and Send Now write `forward-request.json`;
+  the daemon picks it up within 2 seconds, runs it in the same queue as everything else (one request in flight),
+  and answers in status.json (`forward_request`).
+- **Durable state** lives in its own `forward.db` (`src/forward/store.ts`), not in the rebuildable index and not in
+  the send outbox. It holds queued batches with their seq, the ids already queued, and the seq, ack and backoff
+  state. A new batch is built only when every earlier one is acked, and a batch keeps its seq until it is acked, so
+  a crash or sleep resends the same seq and the server's dedup makes that safe.
+- **Cursor**: the first push starts `backfill_days` back. Each run looks at messages from the floor onward and skips
+  ids already queued, so a message indexed late still goes. Once the queue drains, the floor rises to 14 days back
+  and older queued ids are forgotten. **A message indexed more than 14 days after it was sent is skipped.**
+- **Responses** follow docs/forwarding.md. A 401/403 stops forwarding until a different token is saved, and status
+  says reconnect.
+- **Remove** (`forward clear`) forgets the URL, the channels, the token and any queued batches. Seq and ack are kept,
+  so a seq is never reused.
+- **Logs** carry seqs, counts and sizes only, never text, names or the token. Status shows the host, never the token.
+
 ## Privacy rules
 
-- The only network traffic is allman to LinkedIn and the assistant to Switchboard. There is no telemetry.
+- The only network traffic is allman to LinkedIn, the assistant to Switchboard, and the owner's opt-in forwarding.
+  There is no telemetry.
 - The audit log (JSONL, rotated) records the tool, the client, argument shapes and sizes. It never records
   message text. `doctor` and the app show counts and states only.
 - Tests and fixtures are synthetic (555-01xx numbers, example.com). They never touch the real allman,
@@ -146,5 +177,6 @@ upgraded automatically: changing `ALLMAN_VERSION` and its pin is a deliberate co
 ## Not in scope
 
 - Bulk or cold outreach, connection requests, profile scraping.
-- Any copy of message content leaving the Mac other than to the assistant you're driving.
+- Any copy of message content leaving the Mac other than to the assistant you're driving, or to the server the
+  owner chose when they turn forwarding on.
 - A hosted service.
